@@ -1,0 +1,9 @@
+# Build and packaging output
+dist/
+*.zip
+*.crx
+*.pem
+
+# OS metadata
+.DS_Store
+Thumbs.db

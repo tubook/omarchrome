@@ -1,0 +1,188 @@
+name: CI & Package Extension
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Scripts & Extension
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate shell scripts
+        run: |
+          bash -n install.sh hyprland/omarchrome-dispatch.sh
+          shellcheck -x install.sh hyprland/omarchrome-dispatch.sh
+
+      - name: Validate JavaScript syntax
+        run: |
+          node --check extension/background.js
+          node --check extension/content.js
+
+      - name: Validate Manifest V3 structure
+        run: |
+          jq -e '
+            .manifest_version == 3 and
+            (.version | type == "string" and length > 0) and
+            (.commands | keys | length == 4) and
+            (.commands | has("smart-close") and has("toggle-palette") and has("tab-prev") and has("tab-next"))
+          ' extension/manifest.json >/dev/null
+
+      - name: Verify English-only repository policy
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          cjk_re = re.compile(r'[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]')
+          violations = []
+
+          for root, dirs, files in os.walk('.'):
+              if '.git' in dirs:
+                  dirs.remove('.git')
+              for fname in sorted(files):
+                  if fname.endswith(('.png', '.zip')):
+                      continue
+                  path = os.path.join(root, fname)
+                  with open(path, 'r', encoding='utf-8') as f:
+                      if cjk_re.search(f.read()):
+                          violations.append(path)
+
+          if violations:
+              print("Non-English CJK characters found in:", ", ".join(violations))
+              sys.exit(1)
+          print("English-only policy verified.")
+          PY
+
+      - name: Run dispatcher and installer smoke tests
+        run: |
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          MOCKBIN="$TMPDIR/bin"
+          mkdir -p "$MOCKBIN"
+          LOG="$TMPDIR/calls.log"
+
+          cat > "$MOCKBIN/wtype" <<EOF
+          #!/usr/bin/env bash
+          echo "wtype \$*" >> "$LOG"
+          EOF
+          chmod +x "$MOCKBIN/wtype"
+
+          cat > "$MOCKBIN/hyprctl" <<EOF
+          #!/usr/bin/env bash
+          if [[ "\$1" == "activewindow" ]]; then
+            cat "$TMPDIR/window.json"
+          else
+            echo "hyprctl \$*" >> "$LOG"
+          fi
+          EOF
+          chmod +x "$MOCKBIN/hyprctl"
+
+          export PATH="$MOCKBIN:$PATH"
+          export OMARCHROME_EDGE_WAIT=0.01
+
+          echo '{"class":"google-chrome","title":"GitHub"}' > "$TMPDIR/window.json"
+          ./hyprland/omarchrome-dispatch.sh smart-close
+
+          echo '{"class":"kitty","title":"zsh"}' > "$TMPDIR/window.json"
+          ./hyprland/omarchrome-dispatch.sh smart-close
+
+          echo '{"class":"chromium","title":"Docs [omarchrome:edge-left]"}' > "$TMPDIR/window.json"
+          ./hyprland/omarchrome-dispatch.sh tab-prev
+
+          grep -Fq "wtype -M ctrl -M alt -M shift -k w -m shift -m alt -m ctrl" "$LOG"
+          grep -Fq "hyprctl dispatch killactive" "$LOG"
+          grep -Fq "hyprctl dispatch movefocus l" "$LOG"
+
+          export XDG_CONFIG_HOME="$TMPDIR/config"
+          ./install.sh >/dev/null
+          ./install.sh >/dev/null
+          COUNT="$(grep -Fc "source = ~/.config/hypr/omarchrome/omarchrome.conf" "$XDG_CONFIG_HOME/hypr/hyprland.conf")"
+          test "$COUNT" -eq 1
+
+  package:
+    name: Package Chrome Extension
+    runs-on: ubuntu-latest
+    needs: validate
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read extension version
+        id: meta
+        run: |
+          VERSION="$(jq -r '.version' extension/manifest.json)"
+          ZIP_NAME="omarchrome-extension-v${VERSION}.zip"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build extension ZIP archive
+        run: |
+          mkdir -p dist
+          (
+            cd extension
+            zip -r "../dist/${{ steps.meta.outputs.zip_name }}" . -x "*.DS_Store"
+          )
+          (
+            cd dist
+            sha256sum "${{ steps.meta.outputs.zip_name }}" > "${{ steps.meta.outputs.zip_name }}.sha256"
+          )
+          ls -lh dist/
+          unzip -l "dist/${{ steps.meta.outputs.zip_name }}"
+
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: omarchrome-extension-v${{ steps.meta.outputs.version }}
+          path: |
+            dist/${{ steps.meta.outputs.zip_name }}
+            dist/${{ steps.meta.outputs.zip_name }}.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download packaged extension
+        uses: actions/download-artifact@v4
+        with:
+          name: omarchrome-extension-v${{ needs.package.outputs.version }}
+          path: dist
+
+      - name: Create GitHub Release with packaged extension
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            dist/*.zip \
+            dist/*.sha256 \
+            --title "Omarchrome $TAG" \
+            --generate-notes

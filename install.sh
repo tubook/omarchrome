@@ -5,7 +5,8 @@
 
 set -euo pipefail
 
-readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
 readonly HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 readonly HYPR_CONF="$HYPR_DIR/hyprland.conf"
 readonly INSTALL_DIR="$HYPR_DIR/omarchrome"
