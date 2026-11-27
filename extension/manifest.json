@@ -1,0 +1,72 @@
+{
+  "manifest_version": 3,
+  "name": "Omarchrome",
+  "version": "1.0.0",
+  "description": "Keyboard-first Chrome and Chromium controller deeply integrated with Omarchy and Hyprland.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "bookmarks",
+    "history",
+    "scripting",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "palette.css"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
+  "commands": {
+    "smart-close": {
+      "suggested_key": {
+        "default": "Ctrl+Alt+Shift+W"
+      },
+      "description": "Smart close: close active tab, or close window when only one tab remains"
+    },
+    "toggle-palette": {
+      "suggested_key": {
+        "default": "Ctrl+Alt+Shift+P"
+      },
+      "description": "Toggle the Omarchrome Walker-style command palette"
+    },
+    "tab-prev": {
+      "suggested_key": {
+        "default": "Ctrl+Alt+Shift+H"
+      },
+      "description": "Switch to previous tab (signals left edge for Hyprland boundary crossing)"
+    },
+    "tab-next": {
+      "suggested_key": {
+        "default": "Ctrl+Alt+Shift+L"
+      },
+      "description": "Switch to next tab (signals right edge for Hyprland boundary crossing)"
+    }
+  }
+}
