@@ -123,6 +123,96 @@
         keywords: "tab duplicate clone copy",
       },
       {
+        id: "action:tab-new",
+        type: "action",
+        actionId: "tab-new",
+        title: "Tab: New Tab",
+        subtitle: "Open a new tab in the current browser window",
+        category: "Action",
+        keywords: "tab new open create blank",
+      },
+      {
+        id: "action:tab-reopen",
+        type: "action",
+        actionId: "tab-reopen",
+        title: "Tab: Reopen Closed Tab",
+        subtitle: "Restore the most recently closed tab or window",
+        category: "Action",
+        keywords: "tab reopen restore undo closed session",
+      },
+      {
+        id: "action:tab-mru",
+        type: "action",
+        actionId: "tab-mru",
+        title: "Tab: Switch to Previous Active Tab (MRU)",
+        subtitle: "Toggle back to the most recently used tab in this window",
+        category: "Action",
+        keywords: "tab mru previous recent last back switch toggle",
+      },
+      {
+        id: "action:tab-reload",
+        type: "action",
+        actionId: "tab-reload",
+        title: "Tab: Reload Tab",
+        subtitle: "Reload the active tab",
+        category: "Action",
+        keywords: "tab reload refresh",
+      },
+      {
+        id: "action:tab-move-prev",
+        type: "action",
+        actionId: "tab-move-prev",
+        title: "Tab: Move Tab Earlier",
+        subtitle: "Reorder active tab one slot left or up within its window",
+        category: "Action",
+        keywords: "tab move earlier left up reorder swap",
+      },
+      {
+        id: "action:tab-move-next",
+        type: "action",
+        actionId: "tab-move-next",
+        title: "Tab: Move Tab Later",
+        subtitle: "Reorder active tab one slot right or down within its window",
+        category: "Action",
+        keywords: "tab move later right down reorder swap",
+      },
+      {
+        id: "action:group-toggle",
+        type: "action",
+        actionId: "group-toggle",
+        title: "Group: Toggle Group / Collapse",
+        subtitle: "Collapse or expand the active tab's group, or create a new group",
+        category: "Action",
+        keywords: "group toggle collapse expand create tab group",
+      },
+      {
+        id: "action:group-ungroup-or-tearoff",
+        type: "action",
+        actionId: "group-ungroup-or-tearoff",
+        title: "Group: Ungroup or Tear Off",
+        subtitle: "Remove active tab from its group, or tear off ungrouped tab to new window",
+        category: "Action",
+        keywords: "group ungroup detach tear off window",
+      },
+      {
+        id: "action:history-back",
+        type: "action",
+        actionId: "history-back",
+        title: "Navigation: Back",
+        subtitle: "Go back to the previous page in tab history",
+        category: "Action",
+        keywords: "navigation history back previous page",
+      },
+      {
+        id: "action:history-forward",
+        type: "action",
+        actionId: "history-forward",
+        title: "Navigation: Forward",
+        subtitle: "Go forward to the next page in tab history",
+        category: "Action",
+        keywords: "navigation history forward next page",
+      },
+      {
         id: "action:tab-close-others",
         type: "action",
         actionId: "tab-close-others",
@@ -141,6 +231,42 @@
         keywords: "url copy clean strip tracking utm fbclid gclid spm link",
       },
       {
+        id: "action:layout-tabs-auto",
+        type: "action",
+        actionId: "layout-tabs-auto",
+        title: "Layout: Tab Direction Auto (Follow Chrome)",
+        subtitle: "Auto-detect Chrome vertical vs horizontal tabs for Super+Arrow navigation",
+        category: "Action",
+        keywords: "layout tab direction auto follow chrome vertical horizontal arrow",
+      },
+      {
+        id: "action:layout-tabs-horizontal",
+        type: "action",
+        actionId: "layout-tabs-horizontal",
+        title: "Layout: Horizontal Tabs (Super + Left/Right)",
+        subtitle: "Use Super+Left/Right to switch tabs and cross left/right Hyprland boundaries",
+        category: "Action",
+        keywords: "layout tab direction horizontal left right arrow",
+      },
+      {
+        id: "action:layout-tabs-vertical",
+        type: "action",
+        actionId: "layout-tabs-vertical",
+        title: "Layout: Vertical Tabs (Super + Up/Down)",
+        subtitle: "Use Super+Up/Down to switch tabs and cross up/down Hyprland boundaries",
+        category: "Action",
+        keywords: "layout tab direction vertical up down sidebar arrow",
+      },
+      {
+        id: "action:toggle-cheatsheet",
+        type: "action",
+        actionId: "toggle-cheatsheet",
+        title: "Help: Show Shortcuts Cheatsheet",
+        subtitle: "Super + Shift + K — View all Omarchrome keybindings",
+        category: "Action",
+        keywords: "help shortcuts cheatsheet keybindings hotkeys keys super shift k",
+      },
+      {
         id: "action:media-toggle-pip",
         type: "action",
         actionId: "media-toggle-pip",
@@ -155,6 +281,52 @@
   }
 
   const BUILTIN_ACTIONS = buildBuiltinActions();
+
+  const CHEATSHEET_SECTIONS = [
+    {
+      title: "Navigation & Smart Close",
+      items: [
+        { keys: "Super + W / Q", desc: "Smart close (close active tab, or close window on last tab)" },
+        { keys: "Super + Up / Down", desc: "Adaptive vertical tab switch & Hyprland boundary crossing" },
+        { keys: "Super + Left / Right", desc: "Adaptive horizontal tab switch & Hyprland boundary crossing" },
+        { keys: "Super + Shift + Arrows", desc: "Move tab order / Swap Hyprland window" },
+        { keys: "Super + Ctrl + Left / Right", desc: "Page Back / Forward" },
+        { keys: "Super + Alt + B", desc: "Previous active tab (MRU)" },
+      ],
+    },
+    {
+      title: "Tab Groups & Windows",
+      items: [
+        { keys: "Super + G", desc: "Toggle / create tab group" },
+        { keys: "Super + Alt + G", desc: "Ungroup tab / Tear off window" },
+        { keys: "Super + Alt + 1..5", desc: "Switch tab group 1..5 or tab 1..5" },
+        { keys: "Super + Alt + Tab / Shift+Tab", desc: "Cycle tabs in group" },
+        { keys: "Super + O", desc: "Video PiP / Pop window out" },
+        { keys: "Super + Alt + O", desc: "Tear off tab / Merge window" },
+        { keys: "Alt + 1..9", desc: "Switch tab group 1..9 in page" },
+      ],
+    },
+    {
+      title: "Quick Actions",
+      items: [
+        { keys: "Super + Alt + T", desc: "New tab" },
+        { keys: "Super + Alt + R", desc: "Reopen closed tab" },
+        { keys: "Super + Alt + C", desc: "Copy clean URL" },
+        { keys: "Super + Alt + M", desc: "Toggle mute" },
+        { keys: "Super + Alt + D", desc: "Duplicate tab" },
+        { keys: "Super + Alt + X", desc: "Toggle pin" },
+      ],
+    },
+    {
+      title: "Palette & Help",
+      items: [
+        { keys: "Super + Alt + P", desc: "Toggle command palette" },
+        { keys: "Super + Shift + K", desc: "Toggle this shortcuts cheatsheet" },
+        { keys: "↑ / ↓  ·  Ctrl + K / J", desc: "Navigate palette" },
+        { keys: "Enter / Esc", desc: "Execute / Close" },
+      ],
+    },
+  ];
 
   // ---------------------------------------------------------------------------
   // Clean URL & Clipboard Helpers
@@ -227,6 +399,7 @@
     } else {
       showToast("Failed to copy URL to clipboard");
     }
+    return ok;
   }
 
   // ---------------------------------------------------------------------------
@@ -252,20 +425,20 @@
   async function handleTogglePictureInPicture() {
     if (!document.pictureInPictureEnabled) {
       showToast("Picture-in-Picture is not supported on this page");
-      return;
+      return { ok: false, message: "Picture-in-Picture is not supported on this page" };
     }
 
     try {
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
         showToast("Exited Picture-in-Picture");
-        return;
+        return { ok: true, message: "Exited Picture-in-Picture" };
       }
 
       const videos = collectVideos(document).filter((v) => v.readyState > 0);
       if (!videos.length) {
-        showToast("No active video found on this page");
-        return;
+        showToast("No video element found on this page");
+        return { ok: false, message: "No video element found on this page" };
       }
 
       videos.sort((a, b) => {
@@ -284,9 +457,11 @@
       }
       await targetVideo.requestPictureInPicture();
       showToast("Entered Picture-in-Picture");
+      return { ok: true, message: "Entered Picture-in-Picture" };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unable to toggle Picture-in-Picture";
       showToast(`PiP error: ${msg}`);
+      return { ok: false, message: `PiP error: ${msg}` };
     }
   }
 
@@ -396,50 +571,58 @@
   // ---------------------------------------------------------------------------
 
   let shadowRoot = null;
+  let mountPromise = null;
   let backdropEl = null;
   let inputEl = null;
   let listEl = null;
   let countEl = null;
+  let cheatsheetBackdropEl = null;
+  let cheatsheetInputEl = null;
+  let cheatsheetBodyEl = null;
+  let cheatsheetModeEl = null;
+  let cheatsheetCountEl = null;
   let toastEl = null;
   let toastTimer = null;
 
   let isOpen = false;
+  let isCheatsheetOpen = false;
   let allItems = [];
   let filteredItems = [];
   let selectedIndex = 0;
 
-  async function ensureUiMounted() {
-    if (shadowRoot) return;
+  function ensureUiMounted() {
+    if (mountPromise) return mountPromise;
 
-    let host = document.getElementById(HOST_ID);
-    if (!host) {
-      host = document.createElement("div");
-      host.id = HOST_ID;
-      document.documentElement.appendChild(host);
-    }
+    mountPromise = (async () => {
+      let host = document.getElementById(HOST_ID);
+      if (!host) {
+        host = document.createElement("div");
+        host.id = HOST_ID;
+        document.documentElement.appendChild(host);
+      }
 
-    shadowRoot = host.shadowRoot || host.attachShadow({ mode: "open" });
+      shadowRoot = host.shadowRoot || host.attachShadow({ mode: "open" });
 
-    // Load palette.css into the Shadow Root so page styles never leak in.
-    const cssUrl = chrome.runtime.getURL("palette.css");
-    try {
-      const response = await fetch(cssUrl);
-      const cssText = await response.text();
-      const styleEl = document.createElement("style");
-      styleEl.textContent = cssText;
-      shadowRoot.appendChild(styleEl);
-    } catch {
-      const linkEl = document.createElement("link");
-      linkEl.rel = "stylesheet";
-      linkEl.href = cssUrl;
-      shadowRoot.appendChild(linkEl);
-    }
+      // Load palette.css into the Shadow Root so page styles never leak in.
+      const cssUrl = chrome.runtime.getURL("palette.css");
+      try {
+        const response = await fetch(cssUrl);
+        const cssText = await response.text();
+        const styleEl = document.createElement("style");
+        styleEl.textContent = cssText;
+        shadowRoot.appendChild(styleEl);
+      } catch {
+        const linkEl = document.createElement("link");
+        linkEl.rel = "stylesheet";
+        linkEl.href = cssUrl;
+        shadowRoot.appendChild(linkEl);
+      }
 
-    backdropEl = document.createElement("div");
-    backdropEl.className = "oc-backdrop";
-    backdropEl.hidden = true;
+      backdropEl = document.createElement("div");
+      backdropEl.className = "oc-backdrop";
+      backdropEl.hidden = true;
 
-    backdropEl.innerHTML = `
+      backdropEl.innerHTML = `
       <div class="oc-panel" role="dialog" aria-modal="true" aria-label="Omarchrome Command Palette">
         <div class="oc-header">
           <span class="oc-prompt">&gt;</span>
@@ -464,30 +647,89 @@
       </div>
     `;
 
-    toastEl = document.createElement("div");
-    toastEl.className = "oc-toast";
-    toastEl.setAttribute("role", "status");
-    toastEl.setAttribute("aria-live", "polite");
+      toastEl = document.createElement("div");
+      toastEl.className = "oc-toast";
+      toastEl.setAttribute("role", "status");
+      toastEl.setAttribute("aria-live", "polite");
 
-    shadowRoot.appendChild(backdropEl);
-    shadowRoot.appendChild(toastEl);
+      cheatsheetBackdropEl = document.createElement("div");
+      cheatsheetBackdropEl.className = "oc-backdrop oc-cheatsheet-backdrop";
+      cheatsheetBackdropEl.hidden = true;
 
-    inputEl = backdropEl.querySelector(".oc-input");
-    listEl = backdropEl.querySelector(".oc-list");
-    countEl = backdropEl.querySelector(".oc-count");
+      cheatsheetBackdropEl.innerHTML = `
+      <div class="oc-panel oc-cs-panel" role="dialog" aria-modal="true" aria-label="Omarchrome Keybindings">
+        <div class="oc-cs-titlebar">
+          <span class="oc-cs-title">Omarchrome Keybindings</span>
+          <span class="oc-cs-mode">Adaptive Tabs</span>
+        </div>
+        <div class="oc-header">
+          <span class="oc-prompt">&gt;</span>
+          <input
+            type="text"
+            class="oc-input oc-cs-input"
+            placeholder="Filter shortcuts..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <span class="oc-count oc-cs-count">0</span>
+        </div>
+        <div class="oc-cs-body"></div>
+        <div class="oc-footer">
+          <div class="oc-hints">
+            <span class="oc-hint"><kbd class="oc-kbd">Type</kbd> filter</span>
+            <span class="oc-hint"><kbd class="oc-kbd">Esc</kbd> close</span>
+          </div>
+          <span class="oc-brand">omarchrome</span>
+        </div>
+      </div>
+    `;
 
-    backdropEl.addEventListener("mousedown", (e) => {
-      if (e.target === backdropEl) {
-        closePalette();
-      }
-    });
+      shadowRoot.appendChild(backdropEl);
+      shadowRoot.appendChild(cheatsheetBackdropEl);
+      shadowRoot.appendChild(toastEl);
 
-    inputEl.addEventListener("input", () => {
-      selectedIndex = 0;
-      applyFilter(inputEl.value);
-    });
+      inputEl = backdropEl.querySelector(".oc-input");
+      listEl = backdropEl.querySelector(".oc-list");
+      countEl = backdropEl.querySelector(".oc-count");
 
-    inputEl.addEventListener("keydown", handlePaletteKeydown);
+      cheatsheetInputEl = cheatsheetBackdropEl.querySelector(".oc-cs-input");
+      cheatsheetBodyEl = cheatsheetBackdropEl.querySelector(".oc-cs-body");
+      cheatsheetModeEl = cheatsheetBackdropEl.querySelector(".oc-cs-mode");
+      cheatsheetCountEl = cheatsheetBackdropEl.querySelector(".oc-cs-count");
+
+      backdropEl.addEventListener("mousedown", (e) => {
+        if (e.target === backdropEl) {
+          closePalette();
+        }
+      });
+
+      cheatsheetBackdropEl.addEventListener("mousedown", (e) => {
+        if (e.target === cheatsheetBackdropEl) {
+          closeCheatsheet();
+        }
+      });
+
+      inputEl.addEventListener("input", () => {
+        selectedIndex = 0;
+        applyFilter(inputEl.value);
+      });
+
+      inputEl.addEventListener("keydown", handlePaletteKeydown);
+
+      cheatsheetInputEl.addEventListener("input", () => {
+        renderCheatsheet(cheatsheetInputEl.value);
+      });
+
+      cheatsheetInputEl.addEventListener("keydown", (event) => {
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeCheatsheet();
+        }
+      });
+    })();
+
+    return mountPromise;
   }
 
   function showToast(message) {
@@ -711,6 +953,10 @@
         await handleTogglePictureInPicture();
         return;
       }
+      if (item.actionId === "toggle-cheatsheet") {
+        await toggleCheatsheet("auto");
+        return;
+      }
 
       const res = await chrome.runtime.sendMessage({
         type: "OMARCHROME_EXECUTE_ACTION",
@@ -754,8 +1000,104 @@
     }
   }
 
+  function formatOrientationBadge(orientation) {
+    if (orientation === "vertical") return "Vertical Tabs: Super+Up/Down";
+    if (orientation === "horizontal") return "Horizontal Tabs: Super+Left/Right";
+    return "Adaptive Tabs";
+  }
+
+  function renderCheatsheet(query) {
+    if (!cheatsheetBodyEl || !cheatsheetCountEl) return;
+
+    const trimmed = (query || "").trim().toLowerCase();
+    const tokens = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
+    cheatsheetBodyEl.textContent = "";
+
+    let matchCount = 0;
+    const fragment = document.createDocumentFragment();
+
+    for (const section of CHEATSHEET_SECTIONS) {
+      const matchedItems = section.items.filter((item) => {
+        if (!tokens.length) return true;
+        const haystack = `${section.title} ${item.keys} ${item.desc}`.toLowerCase();
+        return tokens.every((token) => haystack.includes(token));
+      });
+
+      if (!matchedItems.length) continue;
+
+      const sectionEl = document.createElement("div");
+      sectionEl.className = "oc-cs-section";
+
+      const headerEl = document.createElement("div");
+      headerEl.className = "oc-cs-section-title";
+      headerEl.textContent = section.title;
+      sectionEl.appendChild(headerEl);
+
+      for (const item of matchedItems) {
+        matchCount += 1;
+        const rowEl = document.createElement("div");
+        rowEl.className = "oc-cs-row";
+
+        const keyEl = document.createElement("kbd");
+        keyEl.className = "oc-kbd oc-cs-keys";
+        keyEl.textContent = item.keys;
+
+        const descEl = document.createElement("span");
+        descEl.className = "oc-cs-desc";
+        descEl.textContent = item.desc;
+
+        rowEl.appendChild(keyEl);
+        rowEl.appendChild(descEl);
+        sectionEl.appendChild(rowEl);
+      }
+
+      fragment.appendChild(sectionEl);
+    }
+
+    cheatsheetCountEl.textContent = String(matchCount);
+
+    if (!matchCount) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "oc-empty";
+      emptyEl.textContent = "No matching shortcuts.";
+      cheatsheetBodyEl.appendChild(emptyEl);
+      return;
+    }
+
+    cheatsheetBodyEl.appendChild(fragment);
+  }
+
+  async function openCheatsheet(orientation = "auto") {
+    await ensureUiMounted();
+    closePalette();
+    isCheatsheetOpen = true;
+    if (cheatsheetModeEl) {
+      cheatsheetModeEl.textContent = formatOrientationBadge(orientation);
+    }
+    cheatsheetInputEl.value = "";
+    cheatsheetBackdropEl.hidden = false;
+    renderCheatsheet("");
+    cheatsheetInputEl.focus();
+  }
+
+  function closeCheatsheet() {
+    if (!isCheatsheetOpen || !cheatsheetBackdropEl) return;
+    isCheatsheetOpen = false;
+    cheatsheetBackdropEl.hidden = true;
+    cheatsheetInputEl.blur();
+  }
+
+  function toggleCheatsheet(orientation = "auto") {
+    if (isCheatsheetOpen) {
+      closeCheatsheet();
+      return;
+    }
+    return openCheatsheet(orientation);
+  }
+
   async function openPalette() {
     await ensureUiMounted();
+    closeCheatsheet();
     isOpen = true;
     selectedIndex = 0;
     inputEl.value = "";
@@ -794,18 +1136,49 @@
       return false;
     }
 
+    if (message.type === "OMARCHROME_TOGGLE_CHEATSHEET") {
+      toggleCheatsheet(message.orientation || "auto");
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === "OMARCHROME_RUN_PAGE_ACTION") {
+      (async () => {
+        try {
+          if (message.actionId === "url-copy-clean") {
+            const ok = await handleCopyCleanUrl();
+            sendResponse({
+              ok,
+              message: ok ? "Copied clean URL" : "Failed to copy URL to clipboard",
+            });
+            return;
+          }
+          if (message.actionId === "media-toggle-pip") {
+            const result = await handleTogglePictureInPicture();
+            sendResponse(result);
+            return;
+          }
+          sendResponse({ ok: false, message: `Unknown page action: ${message.actionId}` });
+        } catch (err) {
+          sendResponse({ ok: false, message: err instanceof Error ? err.message : String(err) });
+        }
+      })();
+      return true;
+    }
+
     return false;
   });
 
   window.addEventListener(
     "keydown",
     (event) => {
-      if (isOpen) {
-        // Prevent page-level shortcuts from firing while the palette is open.
+      if (isOpen || isCheatsheetOpen) {
+        // Prevent page-level shortcuts from firing while a modal is open.
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          closePalette();
+          if (isCheatsheetOpen) closeCheatsheet();
+          if (isOpen) closePalette();
         }
         return;
       }

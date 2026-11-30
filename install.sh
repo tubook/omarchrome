@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
 # Omarchrome - One-click installer for Omarchy (Arch Linux + Hyprland).
-# Checks runtime dependencies, installs Hyprland config and dispatcher script,
-# safely wires hyprland.conf, and prints Chrome/Chromium extension instructions.
+# Checks runtime dependencies, installs Hyprland config, dispatcher script, and
+# Native Messaging host bridge, safely wires Hyprland config, and prints
+# Chrome/Chromium extension instructions.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
-readonly HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+readonly CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+readonly HYPR_DIR="$CONFIG_HOME/hypr"
+readonly HYPR_LUA="$HYPR_DIR/hyprland.lua"
 readonly HYPR_CONF="$HYPR_DIR/hyprland.conf"
 readonly INSTALL_DIR="$HYPR_DIR/omarchrome"
+readonly HOST_INSTALL_FILE="$INSTALL_DIR/omarchrome-host.py"
+readonly HOST_MANIFEST_NAME="com.omarchrome.host.json"
+readonly HOST_MANIFEST_TPL="$SCRIPT_DIR/native-host/com.omarchrome.host.json.tpl"
+readonly LUA_INSTALL_FILE="$HYPR_DIR/omarchrome.lua"
+readonly LUA_COMMENT="-- Omarchrome browser keyboard workflow"
+readonly LUA_REQUIRE_LINE='require("hypr.omarchrome")'
+readonly CONF_COMMENT="# Omarchrome browser keyboard workflow"
 readonly SOURCE_LINE="source = ~/.config/hypr/omarchrome/omarchrome.conf"
 readonly EXTENSION_DIR="$SCRIPT_DIR/extension"
 
@@ -29,7 +39,7 @@ check_dependencies() {
     local missing=()
     local dep
 
-    for dep in jq wtype hyprctl; do
+    for dep in python3 jq hyprctl; do
         if ! command -v "$dep" >/dev/null 2>&1; then
             missing+=("$dep")
         fi
@@ -38,11 +48,15 @@ check_dependencies() {
     if [[ ${#missing[@]} -gt 0 ]]; then
         error "Missing required dependencies: ${missing[*]}"
         printf '\nInstall missing packages on Arch Linux / Omarchy:\n' >&2
-        printf '  sudo pacman -S jq wtype hyprland\n\n' >&2
+        printf '  sudo pacman -S python jq hyprland\n\n' >&2
         exit 1
     fi
 
-    info "All required dependencies found (jq, wtype, hyprctl)."
+    info "All required dependencies found (python3, jq, hyprctl)."
+}
+
+is_lua_config() {
+    [[ -f "$HYPR_LUA" ]]
 }
 
 install_hyprland_files() {
@@ -52,23 +66,103 @@ install_hyprland_files() {
     cp "$SCRIPT_DIR/hyprland/omarchrome-dispatch.sh" "$INSTALL_DIR/omarchrome-dispatch.sh"
     chmod +x "$INSTALL_DIR/omarchrome-dispatch.sh"
 
-    cp "$SCRIPT_DIR/hyprland/omarchrome.conf" "$INSTALL_DIR/omarchrome.conf"
+    chmod +x "$SCRIPT_DIR/native-host/omarchrome-host.py"
+    cp "$SCRIPT_DIR/native-host/omarchrome-host.py" "$HOST_INSTALL_FILE"
+    chmod +x "$HOST_INSTALL_FILE"
 
-    info "Installed Hyprland files to $INSTALL_DIR."
+    if is_lua_config; then
+        cp "$SCRIPT_DIR/hyprland/omarchrome.lua" "$LUA_INSTALL_FILE"
+        info "Installed Hyprland dispatcher & native host to $INSTALL_DIR and Lua module to $LUA_INSTALL_FILE."
+    else
+        cp "$SCRIPT_DIR/hyprland/omarchrome.conf" "$INSTALL_DIR/omarchrome.conf"
+        info "Installed Hyprland files & native host to $INSTALL_DIR."
+    fi
+}
+
+install_native_messaging_hosts() {
+    local installed_any=0
+    local browser_dir target_dir target_file
+    local -a candidates=(
+        "google-chrome|google-chrome,google-chrome-stable"
+        "chromium|chromium"
+        "BraveSoftware/Brave-Browser|brave,brave-browser"
+        "microsoft-edge|microsoft-edge,microsoft-edge-stable"
+    )
+
+    local entry rel_dir cmds cmd should_install
+    for entry in "${candidates[@]}"; do
+        rel_dir="${entry%%|*}"
+        cmds="${entry#*|}"
+        browser_dir="$CONFIG_HOME/$rel_dir"
+        should_install=0
+
+        if [[ -d "$browser_dir" ]]; then
+            should_install=1
+        else
+            IFS=',' read -r -a cmd_list <<<"$cmds"
+            for cmd in "${cmd_list[@]}"; do
+                if command -v "$cmd" >/dev/null 2>&1; then
+                    should_install=1
+                    break
+                fi
+            done
+        fi
+
+        if [[ "$should_install" -eq 1 ]]; then
+            target_dir="$browser_dir/NativeMessagingHosts"
+            target_file="$target_dir/$HOST_MANIFEST_NAME"
+            mkdir -p "$target_dir"
+            python3 - "$HOST_MANIFEST_TPL" "$target_file" "$HOST_INSTALL_FILE" <<'PY'
+import sys
+
+tpl_path, out_path, host_path = sys.argv[1:4]
+with open(tpl_path, "r", encoding="utf-8") as src:
+    content = src.read()
+rendered = content.replace("__OMARCHROME_HOST_PATH__", host_path)
+with open(out_path, "w", encoding="utf-8") as dst:
+    dst.write(rendered)
+PY
+            info "Installed Native Messaging host manifest: $target_file"
+            installed_any=1
+        fi
+    done
+
+    if [[ "$installed_any" -eq 0 ]]; then
+        warn "No Chromium-based browser detected; skipped Native Messaging host manifest installation."
+    fi
 }
 
 wire_hyprland_conf() {
     mkdir -p "$HYPR_DIR"
+
+    if is_lua_config; then
+        # Clean up any previously commented-out omarchrome lines to avoid duplicates
+        if grep -Eq '^[[:space:]]*--[[:space:]]*require\("hypr\.omarchrome"\)' "$HYPR_LUA"; then
+            local tmp_lua
+            tmp_lua="$(mktemp)"
+            grep -Ev '^[[:space:]]*--[[:space:]]*Omarchrome browser keyboard workflow' "$HYPR_LUA" \
+                | grep -Ev '^[[:space:]]*--[[:space:]]*require\("hypr\.omarchrome"\)' >"$tmp_lua" || true
+            mv "$tmp_lua" "$HYPR_LUA"
+        fi
+
+        if grep -Eq '^[[:space:]]*require\("hypr\.omarchrome"\)' "$HYPR_LUA"; then
+            info "Hyprland Lua config already requires Omarchrome ($HYPR_LUA)."
+        else
+            printf '\n%s\n%s\n' "$LUA_COMMENT" "$LUA_REQUIRE_LINE" >>"$HYPR_LUA"
+            info "Appended Omarchrome require line to $HYPR_LUA."
+        fi
+        return
+    fi
 
     if [[ ! -f "$HYPR_CONF" ]]; then
         touch "$HYPR_CONF"
         warn "Created new Hyprland config at $HYPR_CONF."
     fi
 
-    if grep -Fq "$SOURCE_LINE" "$HYPR_CONF"; then
+    if grep -Fq -- "$SOURCE_LINE" "$HYPR_CONF"; then
         info "Hyprland config already sources Omarchrome ($HYPR_CONF)."
     else
-        printf '\n# Omarchrome browser keyboard workflow\n%s\n' "$SOURCE_LINE" >>"$HYPR_CONF"
+        printf '\n%s\n%s\n' "$CONF_COMMENT" "$SOURCE_LINE" >>"$HYPR_CONF"
         info "Appended Omarchrome source line to $HYPR_CONF."
     fi
 }
@@ -86,14 +180,37 @@ reload_hyprland() {
 }
 
 uninstall() {
-    if [[ -f "$HYPR_CONF" ]]; then
+    if [[ -f "$HYPR_LUA" ]] && grep -Fq -- "hypr.omarchrome" "$HYPR_LUA"; then
+        local tmp_lua
+        tmp_lua="$(mktemp)"
+        grep -Fv -- "$LUA_REQUIRE_LINE" "$HYPR_LUA" \
+            | grep -Ev '^[[:space:]]*--[[:space:]]*Omarchrome browser keyboard workflow' >"$tmp_lua" || true
+        mv "$tmp_lua" "$HYPR_LUA"
+        info "Removed Omarchrome require line from $HYPR_LUA."
+    fi
+
+    if [[ -f "$LUA_INSTALL_FILE" ]]; then
+        rm -f "$LUA_INSTALL_FILE"
+        info "Removed $LUA_INSTALL_FILE."
+    fi
+
+    if [[ -f "$HYPR_CONF" ]] && grep -Fq -- "$SOURCE_LINE" "$HYPR_CONF"; then
         local tmp_file
         tmp_file="$(mktemp)"
-        grep -Fv "$SOURCE_LINE" "$HYPR_CONF" \
-            | grep -Fv "# Omarchrome browser keyboard workflow" >"$tmp_file" || true
+        grep -Fv -- "$SOURCE_LINE" "$HYPR_CONF" \
+            | grep -Fv -- "$CONF_COMMENT" >"$tmp_file" || true
         mv "$tmp_file" "$HYPR_CONF"
         info "Removed Omarchrome source line from $HYPR_CONF."
     fi
+
+    local rel_dir manifest_file
+    for rel_dir in "google-chrome" "chromium" "BraveSoftware/Brave-Browser" "microsoft-edge"; do
+        manifest_file="$CONFIG_HOME/$rel_dir/NativeMessagingHosts/$HOST_MANIFEST_NAME"
+        if [[ -f "$manifest_file" ]]; then
+            rm -f "$manifest_file"
+            info "Removed $manifest_file."
+        fi
+    done
 
     if [[ -d "$INSTALL_DIR" ]]; then
         rm -rf "$INSTALL_DIR"
@@ -108,10 +225,10 @@ print_extension_instructions() {
     cat <<EOF
 
 ================================================================================
-  Omarchrome Hyprland Setup Complete
+  Omarchrome Hyprland & Native Messaging Setup Complete
 ================================================================================
 
-Next step - Load the Chrome / Chromium Manifest V3 extension:
+Next step - Load (or reload) the Chrome / Chromium Manifest V3 extension:
 
   1. Open Chrome, Chromium, Brave, or Edge and navigate to:
        chrome://extensions
@@ -121,22 +238,24 @@ Next step - Load the Chrome / Chromium Manifest V3 extension:
   3. Click "Load unpacked" and select the extension directory:
        $EXTENSION_DIR
 
-  4. Verify shortcuts at:
-       chrome://extensions/shortcuts
-     Expected bindings (configured automatically):
-       - Smart Close           : Ctrl+Alt+Shift+W
-       - Toggle Command Palette: Ctrl+Alt+Shift+P
-       - Previous Tab          : Ctrl+Alt+Shift+H
-       - Next Tab              : Ctrl+Alt+Shift+L
+  4. Extension ID is deterministic via manifest key:
+       gmgmefbhnpdeilebfbgpjdbaogeoakag
+     Native Messaging host registered as:
+       com.omarchrome.host -> $HOST_INSTALL_FILE
 
-  5. Ensure Chrome/Chromium runs natively on Wayland (required for wtype):
-       --ozone-platform=wayland
-
-Hyprland keybindings active:
-  - Super + W / Super + Q      : Smart close (tab -> window -> killactive)
-  - Super + Alt + H / L        : Previous / Next tab (with window boundary crossing)
-  - Super + Shift + Space      : Toggle Walker-style browser command palette
-  - Alt + 1..9 (in web pages)  : Switch tab group workspace 1..9
+Hyprland keybindings active (Omarchy Lua zero-conflict layout):
+  - Super + W / Super + Q       : Smart close (tab -> window; native close outside browser)
+  - Super + Left/Right/Up/Down  : Adaptive tab navigation (auto-detects horizontal/vertical tabs)
+  - Super + Shift + Arrows      : Adaptive tab reorder / window swap
+  - Super + O                   : Video PiP (falls back to Omarchy window pop)
+  - Super + G / Super + Alt + G : Toggle tab group / ungroup or tear off
+  - Super + Alt + 1..5          : Switch to tab group 1..5 (or Nth tab)
+  - Super + Ctrl + Left/Right   : Browser history back / forward
+  - Super + Alt + (Shift+)Tab   : Cycle tabs within current tab group
+  - Super + Alt + P/T/R/B       : Command palette / new tab / reopen tab / MRU tab
+  - Super + Alt + C/M/D/X/O     : Copy clean URL / mute / duplicate / pin / tear-or-merge
+  - Super + Shift + K           : Toggle Omarchrome shortcuts cheatsheet
+  - Alt + 1..9 (in web pages)   : Switch tab group workspace 1..9
 
 ================================================================================
 EOF
@@ -163,6 +282,7 @@ main() {
 
     check_dependencies
     install_hyprland_files
+    install_native_messaging_hosts
     wire_hyprland_conf
     reload_hyprland
     print_extension_instructions
