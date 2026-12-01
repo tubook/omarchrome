@@ -2797,6 +2797,14 @@ async function getPaletteData() {
     groupCount: s.groupCount || 0,
   }));
 
+  let hideBridgeHint = false;
+  try {
+    const stored = await chrome.storage.local.get("omarchrome_hide_bridge_hint");
+    hideBridgeHint = Boolean(stored && stored.omarchrome_hide_bridge_hint);
+  } catch {
+    hideBridgeHint = false;
+  }
+
   return {
     activeTabId: activeTab ? activeTab.id : null,
     theme: cachedTheme,
@@ -2809,6 +2817,9 @@ async function getPaletteData() {
     actionFrecency,
     bookmarks,
     history,
+    nativeConnected: Boolean(nativePort),
+    hideBridgeHint,
+    extensionId: (chrome.runtime && chrome.runtime.id) || "",
   };
 }
 
@@ -3447,6 +3458,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         case "OMARCHROME_GET_THEME": {
           const theme = cachedTheme || (await requestThemeFromHost());
           sendResponse({ ok: true, theme });
+          break;
+        }
+
+        case "OMARCHROME_DISMISS_BRIDGE_HINT": {
+          try {
+            await chrome.storage.local.set({ omarchrome_hide_bridge_hint: true });
+          } catch {
+            // Ignore storage failures in restricted contexts.
+          }
+          sendResponse({ ok: true });
           break;
         }
 

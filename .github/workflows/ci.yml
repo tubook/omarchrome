@@ -104,22 +104,33 @@ jobs:
         run: |
           VERSION="$(jq -r '.version' extension/manifest.json)"
           ZIP_NAME="omarchrome-extension-v${VERSION}.zip"
+          CWS_ZIP_NAME="omarchrome-cws-v${VERSION}.zip"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "cws_zip_name=${CWS_ZIP_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Build extension ZIP archive
+      - name: Build extension ZIP archives (Unpacked + Chrome Web Store)
         run: |
           mkdir -p dist
           (
             cd extension
             zip -r "../dist/${{ steps.meta.outputs.zip_name }}" . -x "*.DS_Store"
           )
+          CWS_STAGE="$(mktemp -d)"
+          cp -r extension/. "$CWS_STAGE/"
+          jq 'del(.key)' extension/manifest.json > "$CWS_STAGE/manifest.json"
+          (
+            cd "$CWS_STAGE"
+            zip -r "$GITHUB_WORKSPACE/dist/${{ steps.meta.outputs.cws_zip_name }}" . -x "*.DS_Store"
+          )
+          rm -rf "$CWS_STAGE"
           (
             cd dist
             sha256sum "${{ steps.meta.outputs.zip_name }}" > "${{ steps.meta.outputs.zip_name }}.sha256"
+            sha256sum "${{ steps.meta.outputs.cws_zip_name }}" > "${{ steps.meta.outputs.cws_zip_name }}.sha256"
           )
           ls -lh dist/
-          unzip -l "dist/${{ steps.meta.outputs.zip_name }}"
+          unzip -l "dist/${{ steps.meta.outputs.cws_zip_name }}"
 
       - name: Upload extension artifact
         uses: actions/upload-artifact@v7
@@ -128,6 +139,8 @@ jobs:
           path: |
             dist/${{ steps.meta.outputs.zip_name }}
             dist/${{ steps.meta.outputs.zip_name }}.sha256
+            dist/${{ steps.meta.outputs.cws_zip_name }}
+            dist/${{ steps.meta.outputs.cws_zip_name }}.sha256
           if-no-files-found: error
 
   release:

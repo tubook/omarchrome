@@ -6,8 +6,14 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly SCRIPT_DIR
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+fi
+SOURCE_DIR="$SCRIPT_DIR"
+TEMP_REPO_DIR=""
+STORE_EXT_ID="${OMARCHROME_STORE_EXT_ID:-}"
+readonly REPO_TARBALL_URL="${OMARCHROME_TARBALL_URL:-https://github.com/tubook/omarchrome/archive/refs/heads/main.tar.gz}"
 readonly CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 readonly HYPR_DIR="$CONFIG_HOME/hypr"
 readonly HYPR_LUA="$HYPR_DIR/hyprland.lua"
@@ -20,13 +26,34 @@ readonly LOCAL_BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 readonly CLI_SYMLINK="$LOCAL_BIN_DIR/omarchrome-cli"
 readonly CLASSIFY_SYMLINK="$LOCAL_BIN_DIR/omarchrome-classify"
 readonly HOST_MANIFEST_NAME="com.omarchrome.host.json"
-readonly HOST_MANIFEST_TPL="$SCRIPT_DIR/native-host/com.omarchrome.host.json.tpl"
 readonly LUA_INSTALL_FILE="$HYPR_DIR/omarchrome.lua"
 readonly LUA_COMMENT="-- Omarchrome browser keyboard workflow"
 readonly LUA_REQUIRE_LINE='require("hypr.omarchrome")'
 readonly CONF_COMMENT="# Omarchrome browser keyboard workflow"
 readonly SOURCE_LINE="source = ~/.config/hypr/omarchrome/omarchrome.conf"
-readonly EXTENSION_DIR="$SCRIPT_DIR/extension"
+
+cleanup() {
+    if [[ -n "$TEMP_REPO_DIR" && -d "$TEMP_REPO_DIR" ]]; then
+        rm -rf "$TEMP_REPO_DIR"
+    fi
+}
+trap cleanup EXIT
+
+ensure_source_files() {
+    if [[ -n "$SOURCE_DIR" && -f "$SOURCE_DIR/hyprland/omarchrome.lua" && -f "$SOURCE_DIR/native-host/omarchrome-host.py" ]]; then
+        return 0
+    fi
+
+    if ! command -v curl >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
+        error "Remote install requires 'curl' and 'tar' (or clone the repository and run ./install.sh)."
+        exit 1
+    fi
+
+    TEMP_REPO_DIR="$(mktemp -d)"
+    info "Downloading Omarchrome release files..."
+    curl -fsSL "$REPO_TARBALL_URL" | tar -xz -C "$TEMP_REPO_DIR" --strip-components=1
+    SOURCE_DIR="$TEMP_REPO_DIR"
+}
 
 info() {
     printf '[omarchrome] %s\n' "$1"
@@ -67,29 +94,29 @@ is_lua_config() {
 install_hyprland_files() {
     mkdir -p "$INSTALL_DIR"
 
-    chmod +x "$SCRIPT_DIR/hyprland/omarchrome-dispatch.sh"
-    cp "$SCRIPT_DIR/hyprland/omarchrome-dispatch.sh" "$INSTALL_DIR/omarchrome-dispatch.sh"
+    chmod +x "$SOURCE_DIR/hyprland/omarchrome-dispatch.sh"
+    cp "$SOURCE_DIR/hyprland/omarchrome-dispatch.sh" "$INSTALL_DIR/omarchrome-dispatch.sh"
     chmod +x "$INSTALL_DIR/omarchrome-dispatch.sh"
 
-    chmod +x "$SCRIPT_DIR/native-host/omarchrome-host.py"
-    cp "$SCRIPT_DIR/native-host/omarchrome-host.py" "$HOST_INSTALL_FILE"
+    chmod +x "$SOURCE_DIR/native-host/omarchrome-host.py"
+    cp "$SOURCE_DIR/native-host/omarchrome-host.py" "$HOST_INSTALL_FILE"
     chmod +x "$HOST_INSTALL_FILE"
 
-    chmod +x "$SCRIPT_DIR/cli/omarchrome-cli.sh"
-    cp "$SCRIPT_DIR/cli/omarchrome-cli.sh" "$CLI_INSTALL_FILE"
+    chmod +x "$SOURCE_DIR/cli/omarchrome-cli.sh"
+    cp "$SOURCE_DIR/cli/omarchrome-cli.sh" "$CLI_INSTALL_FILE"
     chmod +x "$CLI_INSTALL_FILE"
-    chmod +x "$SCRIPT_DIR/cli/omarchrome-classify.py"
-    cp "$SCRIPT_DIR/cli/omarchrome-classify.py" "$CLASSIFY_INSTALL_FILE"
+    chmod +x "$SOURCE_DIR/cli/omarchrome-classify.py"
+    cp "$SOURCE_DIR/cli/omarchrome-classify.py" "$CLASSIFY_INSTALL_FILE"
     chmod +x "$CLASSIFY_INSTALL_FILE"
     mkdir -p "$LOCAL_BIN_DIR"
     ln -sf "$CLI_INSTALL_FILE" "$CLI_SYMLINK"
     ln -sf "$CLASSIFY_INSTALL_FILE" "$CLASSIFY_SYMLINK"
 
     if is_lua_config; then
-        cp "$SCRIPT_DIR/hyprland/omarchrome.lua" "$LUA_INSTALL_FILE"
+        cp "$SOURCE_DIR/hyprland/omarchrome.lua" "$LUA_INSTALL_FILE"
         info "Installed Hyprland dispatcher, native host, and CLI to $INSTALL_DIR ($CLI_SYMLINK) and Lua module to $LUA_INSTALL_FILE."
     else
-        cp "$SCRIPT_DIR/hyprland/omarchrome.conf" "$INSTALL_DIR/omarchrome.conf"
+        cp "$SOURCE_DIR/hyprland/omarchrome.conf" "$INSTALL_DIR/omarchrome.conf"
         info "Installed Hyprland files, native host, and CLI to $INSTALL_DIR ($CLI_SYMLINK)."
     fi
 }
@@ -127,15 +154,23 @@ install_native_messaging_hosts() {
             target_dir="$browser_dir/NativeMessagingHosts"
             target_file="$target_dir/$HOST_MANIFEST_NAME"
             mkdir -p "$target_dir"
-            python3 - "$HOST_MANIFEST_TPL" "$target_file" "$HOST_INSTALL_FILE" <<'PY'
+            python3 - "$SOURCE_DIR/native-host/com.omarchrome.host.json.tpl" "$target_file" "$HOST_INSTALL_FILE" "$STORE_EXT_ID" <<'PY'
+import json
 import sys
 
-tpl_path, out_path, host_path = sys.argv[1:4]
+tpl_path, out_path, host_path, store_ext_id = sys.argv[1:5]
 with open(tpl_path, "r", encoding="utf-8") as src:
-    content = src.read()
-rendered = content.replace("__OMARCHROME_HOST_PATH__", host_path)
+    data = json.load(src)
+data["path"] = host_path
+origins = list(data.get("allowed_origins") or [])
+if store_ext_id:
+    origin = f"chrome-extension://{store_ext_id}/"
+    if origin not in origins:
+        origins.append(origin)
+data["allowed_origins"] = origins
 with open(out_path, "w", encoding="utf-8") as dst:
-    dst.write(rendered)
+    json.dump(data, dst, indent=2)
+    dst.write("\n")
 PY
             info "Installed Native Messaging host manifest: $target_file"
             installed_any=1
@@ -247,6 +282,12 @@ uninstall() {
 }
 
 print_extension_instructions() {
+    local ext_hint
+    if [[ -n "$SCRIPT_DIR" && -d "$SCRIPT_DIR/extension" ]]; then
+        ext_hint="$SCRIPT_DIR/extension"
+    else
+        ext_hint="Install from Chrome Web Store, or load unpacked from a local clone"
+    fi
     cat <<EOF
 
 ================================================================================
@@ -258,15 +299,13 @@ Next step - Load (or reload) the Chrome / Chromium Manifest V3 extension:
   1. Open Chrome, Chromium, Brave, or Edge and navigate to:
        chrome://extensions
 
-  2. Enable "Developer mode" using the toggle in the top-right corner.
+  2. If using the unpacked extension, enable "Developer mode", click
+     "Load unpacked", and select:
+       $ext_hint
 
-  3. Click "Load unpacked" and select the extension directory:
-       $EXTENSION_DIR
-
-  4. Extension ID is deterministic via manifest key:
-       gmgmefbhnpdeilebfbgpjdbaogeoakag
-     Native Messaging host registered as:
+  3. Native Messaging host registered as:
        com.omarchrome.host -> $HOST_INSTALL_FILE
+     (Reload the extension and press F5 on open pages to activate.)
 
 Hyprland keybindings active (Omarchy Lua zero-conflict layout):
   - Super + W / Super + Q       : Smart close (tab -> window; native close outside browser)
@@ -279,7 +318,8 @@ Hyprland keybindings active (Omarchy Lua zero-conflict layout):
   - Super + Alt + (Shift+)Tab   : Cycle tabs within current tab group
   - Super + Alt + P/T/R/B       : Command palette / new tab / reopen tab / MRU tab
   - Super + Alt + C/M/D/X/O     : Copy clean URL / mute / duplicate / pin / tear-or-merge
-  - Super + Shift + K           : Toggle Omarchrome shortcuts cheatsheet
+  - Super + Alt + W/A/U         : Send tab to other monitor / stash tab / auto-group tabs
+  - Super + Shift + K           : Toggle interactive Omarchrome shortcuts cheatsheet
   - Alt + 1..9 (in web pages)   : Switch tab group workspace 1..9
 
 ================================================================================
@@ -287,25 +327,40 @@ EOF
 }
 
 main() {
-    case "${1:-}" in
-        --uninstall)
-            uninstall
-            exit 0
-            ;;
-        --help|-h)
-            printf 'Usage: %s [--uninstall]\n' "$0"
-            exit 0
-            ;;
-        "")
-            ;;
-        *)
-            error "Unknown option: $1"
-            printf 'Usage: %s [--uninstall]\n' "$0" >&2
-            exit 1
-            ;;
-    esac
+    local do_uninstall=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --uninstall)
+                do_uninstall=1
+                shift
+                ;;
+            --store-id)
+                if [[ -z "${2:-}" || ! "$2" =~ ^[a-p]{32}$ ]]; then
+                    error "Invalid --store-id value (expected 32 lowercase a-p Chrome extension ID)."
+                    exit 1
+                fi
+                STORE_EXT_ID="$2"
+                shift 2
+                ;;
+            --help|-h)
+                printf 'Usage: %s [--uninstall] [--store-id <chrome-extension-id>]\n' "$0"
+                exit 0
+                ;;
+            *)
+                error "Unknown option: $1"
+                printf 'Usage: %s [--uninstall] [--store-id <chrome-extension-id>]\n' "$0" >&2
+                exit 1
+                ;;
+        esac
+    done
+
+    if [[ "$do_uninstall" -eq 1 ]]; then
+        uninstall
+        exit 0
+    fi
 
     check_dependencies
+    ensure_source_files
     install_hyprland_files
     install_native_messaging_hosts
     wire_hyprland_conf

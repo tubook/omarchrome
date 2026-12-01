@@ -29,23 +29,22 @@ If you live in **Omarchy (Arch Linux + Hyprland)**, switching from tiling window
 
 ## Quick Start
 
-### 1. Install dependencies & Hyprland bindings
+### 1. Install the Hyprland bridge (1-line command)
 
 ```bash
-sudo pacman -S python jq
-git clone https://github.com/tubook/omarchrome.git
-cd omarchrome
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/tubook/omarchrome/main/install.sh | bash
 ```
 
-> To remove everything cleanly later, run `./install.sh --uninstall`.
+> Prefer cloning locally or installing via Arch AUR? Run `git clone https://github.com/tubook/omarchrome.git && cd omarchrome && ./install.sh`, or build from [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD). To uninstall cleanly, run `./install.sh --uninstall`.
 
 ### 2. Load the browser extension
 
 1. Open `chrome://extensions` in Chrome, Chromium, Brave, or Edge.
-2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and pick the `omarchrome/extension` folder.
-4. Refresh any already-open web pages (`F5`) and press **`Super + Shift + K`** to try the interactive Shortcuts Cheatsheet.
+2. Turn on **Developer mode** (top right) and click **Load unpacked** → select `omarchrome/extension` *(or install from the Chrome Web Store once published)*.
+3. Refresh any already-open web pages (`F5`) and press **`Super + Shift + K`** to try the interactive Shortcuts Cheatsheet.
+
+> [!NOTE]
+> **Standalone Mode works too**: Even without the Hyprland bridge, the extension works standalone via `Alt + Shift + {W,P,H,L}` (Command Palette, smart close, tab switch, auto-grouping, Stash, snapshots, and extensions). If the bridge isn't connected yet, the Command Palette offers a one-click **Copy Install Cmd** button (automatically pre-filled with your Extension ID) to unlock all 35 `Super + *` Hyprland shortcuts.
 
 ---
 
@@ -275,4 +274,4 @@ For development, testing, and pull request guidelines, see [CONTRIBUTING.md](CON
 
 ---
 
-Released under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE) · [Privacy Policy](PRIVACY.md).
