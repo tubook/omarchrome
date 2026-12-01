@@ -20,12 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
 
       - name: Validate shell scripts
         run: |
@@ -97,7 +97,7 @@ jobs:
       zip_name: ${{ steps.meta.outputs.zip_name }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Read extension version
         id: meta
@@ -122,7 +122,7 @@ jobs:
           unzip -l "dist/${{ steps.meta.outputs.zip_name }}"
 
       - name: Upload extension artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: omarchrome-extension-v${{ steps.meta.outputs.version }}
           path: |
@@ -139,10 +139,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download packaged extension
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: omarchrome-extension-v${{ needs.package.outputs.version }}
           path: dist
