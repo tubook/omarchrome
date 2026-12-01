@@ -474,6 +474,15 @@
         keywords: "help shortcuts cheatsheet keybindings hotkeys keys super shift k",
       },
       {
+        id: "action:copy-bridge-install",
+        type: "action",
+        actionId: "copy-bridge-install",
+        title: "Help: Copy Hyprland Bridge Install Command",
+        subtitle: "Copy 1-line installer to enable all 35 Super+* shortcuts & Omarchy theme sync",
+        category: "Action",
+        keywords: "help install bridge hyprland native messaging setup curl store id",
+      },
+      {
         id: "action:media-toggle-pip",
         type: "action",
         actionId: "media-toggle-pip",
@@ -815,7 +824,19 @@
   let pendingSessionScope = null;
   let activeCategory = "all";
   let catBarEl = null;
+  let bridgeBannerEl = null;
+  let currentExtensionId = "";
   let actionFrecency = {};
+  const DEV_EXTENSION_ID = "gmgmefbhnpdeilebfbgpjdbaogeoakag";
+  const INSTALL_SCRIPT_URL = "https://raw.githubusercontent.com/tubook/omarchrome/main/install.sh";
+
+  function buildBridgeInstallCommand(extId) {
+    const id = extId || currentExtensionId || (chrome.runtime && chrome.runtime.id) || "";
+    if (id && id !== DEV_EXTENSION_ID && /^[a-p]{32}$/.test(id)) {
+      return `curl -fsSL ${INSTALL_SCRIPT_URL} | bash -s -- --store-id ${id}`;
+    }
+    return `curl -fsSL ${INSTALL_SCRIPT_URL} | bash`;
+  }
   const PALETTE_CATEGORIES = [
     { id: "all", label: "All" },
     { id: "tabs", label: "Tabs" },
@@ -912,6 +933,13 @@
           <button type="button" class="oc-cat-pill" data-cat="extensions">Extensions</button>
           <span class="oc-cat-hint">Tab ⇄</span>
         </div>
+        <div class="oc-bridge-banner" hidden>
+          <span class="oc-bridge-text">Standalone Mode · Install Hyprland bridge for 35 Super+* shortcuts</span>
+          <div class="oc-bridge-actions">
+            <button type="button" class="oc-bridge-btn" data-bridge="copy">Copy Install Cmd</button>
+            <button type="button" class="oc-bridge-dismiss" data-bridge="dismiss" aria-label="Dismiss">&times;</button>
+          </div>
+        </div>
         <div class="oc-list" role="listbox"></div>
         <div class="oc-footer">
           <div class="oc-hints">
@@ -970,6 +998,7 @@
       inputEl = backdropEl.querySelector(".oc-input");
       modeBannerEl = backdropEl.querySelector(".oc-mode-banner");
       catBarEl = backdropEl.querySelector(".oc-cat-bar");
+      bridgeBannerEl = backdropEl.querySelector(".oc-bridge-banner");
       listEl = backdropEl.querySelector(".oc-list");
       countEl = backdropEl.querySelector(".oc-count");
       inlineHintsEl = backdropEl.querySelector(".oc-inline-hints");
@@ -1005,6 +1034,23 @@
           if (btn && btn.dataset && btn.dataset.cat) {
             e.preventDefault();
             setActiveCategory(btn.dataset.cat);
+          }
+        });
+      }
+
+      if (bridgeBannerEl) {
+        bridgeBannerEl.addEventListener("mousedown", (e) => {
+          const btn = e.target && e.target.closest ? e.target.closest("[data-bridge]") : null;
+          if (!btn || !btn.dataset) return;
+          e.preventDefault();
+          if (btn.dataset.bridge === "copy") {
+            const cmd = buildBridgeInstallCommand();
+            copyToClipboard(cmd).then(() => {
+              showToast("Copied Hyprland bridge install command");
+            });
+          } else if (btn.dataset.bridge === "dismiss") {
+            bridgeBannerEl.hidden = true;
+            chrome.runtime.sendMessage({ type: "OMARCHROME_DISMISS_BRIDGE_HINT" }).catch(() => {});
           }
         });
       }
@@ -1135,7 +1181,14 @@
       bookmarks = [],
       history = [],
       theme = null,
+      nativeConnected = true,
+      hideBridgeHint = false,
+      extensionId = "",
     } = response.data;
+    currentExtensionId = extensionId || currentExtensionId;
+    if (bridgeBannerEl) {
+      bridgeBannerEl.hidden = Boolean(nativeConnected || hideBridgeHint);
+    }
     actionFrecency = frecencyData && typeof frecencyData === "object" ? frecencyData : {};
     if (theme && hostEl) {
       applyTheme(hostEl, theme);
@@ -1605,6 +1658,13 @@
   }
 
   async function executeItem(item) {
+    if (item.type === "action" && item.actionId === "copy-bridge-install") {
+      closePalette();
+      const cmd = buildBridgeInstallCommand();
+      await copyToClipboard(cmd);
+      showToast("Copied Hyprland bridge install command");
+      return;
+    }
     if (item.type === "action" && (item.actionId === "session-save-window" || item.actionId === "session-save-group")) {
       enterSessionPrompt(item.actionId === "session-save-group" ? "group" : "window");
       return;

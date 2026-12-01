@@ -1,0 +1,37 @@
+# Maintainer: tubook <booktu8@gmail.com>
+pkgname=omarchrome
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Keyboard-first Chrome & Chromium controller deeply integrated with Omarchy (Arch Linux + Hyprland)"
+arch=('any')
+url="https://github.com/tubook/omarchrome"
+license=('MIT')
+depends=('python' 'jq' 'hyprland')
+optdepends=(
+  'fzf: interactive terminal tab picker via omarchrome-cli search'
+  'walker: Omarchy launcher integration via omarchrome-cli search'
+)
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  install -Dm755 install.sh "${pkgdir}/usr/share/${pkgname}/install.sh"
+  install -Dm755 hyprland/omarchrome-dispatch.sh "${pkgdir}/usr/share/${pkgname}/hyprland/omarchrome-dispatch.sh"
+  install -Dm644 hyprland/omarchrome.lua "${pkgdir}/usr/share/${pkgname}/hyprland/omarchrome.lua"
+  install -Dm644 hyprland/omarchrome.conf "${pkgdir}/usr/share/${pkgname}/hyprland/omarchrome.conf"
+  install -Dm644 hyprland/tab-groups.example.json "${pkgdir}/usr/share/${pkgname}/hyprland/tab-groups.example.json"
+  install -Dm755 native-host/omarchrome-host.py "${pkgdir}/usr/share/${pkgname}/native-host/omarchrome-host.py"
+  install -Dm644 native-host/com.omarchrome.host.json.tpl "${pkgdir}/usr/share/${pkgname}/native-host/com.omarchrome.host.json.tpl"
+  install -Dm755 cli/omarchrome-cli.sh "${pkgdir}/usr/share/${pkgname}/cli/omarchrome-cli.sh"
+  install -Dm755 cli/omarchrome-classify.py "${pkgdir}/usr/share/${pkgname}/cli/omarchrome-classify.py"
+
+  install -dm755 "${pkgdir}/usr/bin"
+  ln -s "/usr/share/${pkgname}/cli/omarchrome-cli.sh" "${pkgdir}/usr/bin/omarchrome-cli"
+  ln -s "/usr/share/${pkgname}/cli/omarchrome-classify.py" "${pkgdir}/usr/bin/omarchrome-classify"
+
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 PRIVACY.md "${pkgdir}/usr/share/doc/${pkgname}/PRIVACY.md"
+}

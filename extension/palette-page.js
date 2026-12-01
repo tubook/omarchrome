@@ -365,6 +365,15 @@
       category: "Action",
       keywords: "help shortcuts cheatsheet keybindings hotkeys keys super shift k",
     },
+    {
+      id: "action:copy-bridge-install",
+      type: "action",
+      actionId: "copy-bridge-install",
+      title: "Help: Copy Hyprland Bridge Install Command",
+      subtitle: "Copy 1-line installer to enable all 35 Super+* shortcuts & Omarchy theme sync",
+      category: "Action",
+      keywords: "help install bridge hyprland native messaging setup curl store id",
+    },
   ];
 
   const CHEATSHEET_SECTIONS = [
@@ -778,6 +787,23 @@
   }
 
   async function executeItem(item) {
+    if (item.type === "action" && item.actionId === "copy-bridge-install") {
+      const id = (chrome.runtime && chrome.runtime.id) || "";
+      const devId = "gmgmefbhnpdeilebfbgpjdbaogeoakag";
+      const base = "https://raw.githubusercontent.com/tubook/omarchrome/main/install.sh";
+      const cmd =
+        id && id !== devId && /^[a-p]{32}$/.test(id)
+          ? `curl -fsSL ${base} | bash -s -- --store-id ${id}`
+          : `curl -fsSL ${base} | bash`;
+      try {
+        await navigator.clipboard.writeText(cmd);
+      } catch {
+        // Ignore clipboard errors in restricted contexts.
+      }
+      showToast("Copied Hyprland bridge install command");
+      return;
+    }
+
     if (item.type === "action" && (item.actionId === "session-save-window" || item.actionId === "session-save-group")) {
       pendingSessionScope = item.actionId === "session-save-group" ? "group" : "window";
       paletteModeBanner.hidden = false;
