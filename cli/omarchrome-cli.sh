@@ -19,6 +19,7 @@ Commands:
   action <actionId>    Trigger any Omarchrome extension action
   search               Interactive tab picker via fzf or walker --dmenu
   sync-rules [flags]   Analyze bookmarks & history to update tab-groups.json
+  learn-rules [flags]  Learn & update tab-groups.json from manual tab-grouping history
 EOF
     exit 1
 }
@@ -224,7 +225,7 @@ main() {
         search)
             cmd_search "$@"
             ;;
-        sync-rules)
+        sync-rules|learn-rules)
             cmd_sync_rules "$@"
             ;;
         -h|--help)
