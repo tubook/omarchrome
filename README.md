@@ -1,108 +1,127 @@
+<div align="center">
+
 # Omarchrome
 
-**Keyboard-first Chrome & Chromium controller deeply integrated with [Omarchy](https://omarchy.org) (Arch Linux + Hyprland).**
+**Keyboard-first Chrome & Chromium controller built for [Omarchy](https://omarchy.org) (Arch Linux + Hyprland).**
 
-Omarchrome ports Omarchy's tiling-window, window-group, and pop-out muscle memory directly into Chrome, Chromium, Brave, and Edge—with native Hyprland Lua dispatch, a lightweight Python Native Messaging UNIX socket bridge (breaking Chrome's 4-command limit), automatic horizontal/vertical tab detection, and zero conflicts with Omarchy's core shortcuts (`Super + Space`, `Super + 1..0`, `Super + Alt + L`, `Super + Shift + Space`).
+[![CI & Package Extension](https://github.com/tubook/omarchrome/actions/workflows/ci.yml/badge.svg)](https://github.com/tubook/omarchrome/actions/workflows/ci.yml)
+[![Chrome Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](extension/manifest.json)
+[![Hyprland Lua](https://img.shields.io/badge/Hyprland-Lua%20%26%20Hyprlang-58E1FF?logo=linux&logoColor=white)](hyprland/omarchrome.lua)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-2ea44f)](native-host/omarchrome-host.py)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
----
+[Features](#features) · [Quick Start](#quick-start) · [Keybindings](#keybindings) · [Command Palette](#command-palette) · [CLI](#cross-app-cli) · [Architecture](#architecture) · [Troubleshooting](#troubleshooting)
 
-## Highlights
+<br />
 
-- **Smart Close (`Super + W` / `Super + Q`)**: Closes the active tab when multiple tabs are open; closes the browser window when only one tab remains; protects **pinned tabs** with a double-tap guard (1st press warns via Toast, 2nd press within 2s closes); dispatches natively in-process (`hl.dsp.window.close()`) for non-browser windows and auto-falls back if the extension is offline.
-- **Adaptive Horizontal / Vertical Tab Navigation (`Super + Arrows` & `Super + Shift + Arrows`)**: Automatically reads Chrome's `vertical_tabs.enabled` preference (`auto` mode, cached by file mtime):
-  - **Vertical tabs**: `Super + Up / Down` switches tabs and crosses into upper/lower Hyprland windows at the edges; `Super + Shift + Up / Down` reorders tabs; `Super + Left / Right` & `Super + Shift + Left / Right` focus/swap Hyprland windows directly with zero Chrome roundtrips.
-  - **Horizontal tabs**: `Super + Left / Right` switches tabs and crosses left/right boundaries; `Super + Shift + Left / Right` reorders tabs; `Super + Up / Down` focuses/swaps Hyprland windows directly.
-- **Full Omarchy Hotkey Parity**: Maps Omarchy's window-group and pop-out workflows (`Super + O`, `Super + G`, `Super + Alt + G`, `Super + Alt + 1..5`, `Super + Alt + Tab`, `Super + Ctrl + Left / Right`) 1:1 to Chrome PiP, Tab Groups, Tear-Off/Merge, and Back/Forward—while keeping native Omarchy behavior outside the browser.
-- **Walker-Style Command Palette (`Super + Alt + P`)**: Shadow DOM–isolated palette with live **Omarchy Theme Sync** (`colors.toml`), a unified borderless **Category Bar** (`All / Tabs / Actions / Stash / Snapshots / Extensions` via `Tab` / `Shift + Tab` or `>` / `@` / `#` prefixes), **frecency-ranked actions**, real-time fuzzy search across **Open Tabs** (with dual-monitor `W1`/`W2` window badges), **Saved Sessions**, **Reading Stash**, **Crash Snapshots**, **Installed Extensions & Profiles**, **64 Built-in Actions**, **Bookmarks**, and **Recent History**, plus inline actions (`Ctrl + W` / `Delete`, `Ctrl + M`, `Ctrl + P`, `Ctrl + O` extension options) and automatic floating popup fallback (`palette.html`) on restricted `chrome://` pages.
-- **Crash-Proof Dual-Write Snapshots & Reading Stash**: Automatically snapshots all Chrome windows (multi-window layout, pinned tabs, colored Tab Groups) every 5 minutes into a 30-slot ring buffer in both `chrome.storage.local` and `~/.local/state/omarchrome/snapshots/` with an anti-overwrite post-crash guard; includes a searchable **Reading Stash** + 24h stale-tab auto-sleep (`chrome.tabs.discard()`) for knowledge-heavy workflows.
-- **Interactive Shortcuts Cheatsheet (`Super + Shift + K`)**: Instant Shadow DOM (or standalone floating popup) overlay displaying all Omarchrome keybindings by category with a live vertical/horizontal mode badge, Omarchy theme colors, real-time search filter, keyboard/mouse row selection (`↑`/`↓`, `Ctrl + J/K`, `PageUp`/`PageDown`), and **`Enter` / click to execute** any shortcut directly.
-- **Smart Auto Tab Grouping, Safe Collapse & Manual Rule Learning**: Automatically groups 2+ unpinned tabs into fixed-order, color-coded semantic categories (`Dev`, `AI`, `Docs`, `Video`, `Social`, `Mail`, `Design`, `Shopping`) or custom `~/.config/hypr/omarchrome/tab-groups.json` rules, preserves 1-tab groups without auto-dissolving, collects remaining singletons into a grey **`Other`** group (auto-promoting them once a second matching tab opens), focuses an ungrouped/pinned tab (or opens a clean tab) when collapsing groups so Chrome never jumps into another group, supports **Focus Mode** (auto-collapse inactive groups), records manual tab-grouping moves into `~/.local/state/omarchrome/group-events.jsonl` for rule learning (`Group: Learn Rules from Manual Grouping`), and stores named Tab Group sessions in `chrome.storage.local`.
-- **Cross-App CLI (`omarchrome-cli`) & Zero-Hang Native Messaging Bridge**: Pure Python 3 stdlib host (`native-host/omarchrome-host.py`) listening on `$XDG_RUNTIME_DIR/omarchrome.sock` (`0600`) for sub-5ms JSON roundtrips, deterministic extension ID (`gmgmefbhnpdeilebfbgpjdbaogeoakag`), automatic Hyprland fallback when offline, and terminal/launcher tab search (`omarchrome-cli list-tabs | focus-tab | open | action | search`).
+<img src="docs/assets/palette-preview.png" alt="Omarchrome Command Palette Preview" width="760" />
+
+</div>
 
 ---
 
-## Architecture
+## Features
 
-Omarchrome combines in-process Omarchy Hyprland Lua routing with a lightweight Chrome Native Messaging UNIX socket bridge (no background systemd daemon required—Chrome spawns and reaps the host automatically):
+Omarchrome brings Omarchy's tiling-window, group, and pop-out muscle memory directly into **Chrome, Chromium, Brave, and Edge**—with **zero conflicts** against Omarchy core shortcuts (`Super + Space`, `Super + 1..0`, `Super + Alt + L`, `Super + Shift + Space`).
 
-```text
-               Hyprland / Omarchy Lua Keybind (hyprland/omarchrome.lua)
-                                        │
-                            hl.get_active_window().class
-                                        │
-           ┌────────────────────────────┴────────────────────────────┐
-           │ Non-Browser Window                                      │ Chrome / Chromium / Brave / Edge
-           ▼                                                         ▼
-  In-Process Native Lua                               hyprland/omarchrome-dispatch.sh <action>
-  hl.dsp.window.close() / focus() /                                  │
-  window.swap() / group.* / pop                   UNIX Socket ($XDG_RUNTIME_DIR/omarchrome.sock, 150ms)
-                                                                     │
-                                              ┌──────────────────────┴──────────────────────┐
-                                              │ Connected (<5ms JSON ACK)                   │ Offline / Timeout
-                                              ▼                                             ▼
-                                 native-host/omarchrome-host.py                    Automatic Safe Fallback
-                                 (Python 3 stdlib, auto vertical/                  hl.dsp.window.close() /
-                                  horizontal tab orientation)                      hl.dsp.focus() / swap() /
-                                              │                                    omarchy-hyprland-window-pop
-                                              ▼
-                                 Chrome Manifest V3 Extension
-                                 (extension/background.js — lastFocusedWindow)
-                                              │
-                 ┌────────────────────────────┼────────────────────────────┐
-                 ▼                            ▼                            ▼
-     Tab / Group / History Actions     Edge / Swap Directive       Shadow DOM Overlays
-     (smart-close, tab-prev/next,      { edge: left|right|up|down, (extension/content.js:
-      move, MRU, reopen, group-*)        swap: l|r|u|d }            Command Palette &
-                                              │                     Shortcuts Cheatsheet)
-                                              ▼
-                                 hyprctl dispatch hl.dsp.focus() /
-                                 hl.dsp.window.swap()
+| Capability | What It Does |
+| :--- | :--- |
+| **Smart Close & Pin Guard** | `Super + W` / `Q` closes the active tab (or window on the last tab), protects pinned tabs with a 2-second double-tap guard, and falls back to native `hl.dsp.window.close()` outside Chrome. |
+| **Adaptive Tab Navigation** | Auto-detects Chrome's `vertical_tabs.enabled` preference to route `Super + Arrows` and `Super + Shift + Arrows` to vertical or horizontal tabs, crossing smoothly into adjacent Hyprland windows at edges. |
+| **Omarchy 1:1 Hotkey Parity** | Maps `Super + O`, `Super + G`, `Super + Alt + G`, `Super + Alt + 1..5`, `Super + Alt + Tab`, and `Super + Ctrl + Left/Right` to PiP, Tab Groups, Tear-Off/Merge, and Back/Forward. |
+| **Walker-Style Command Palette** | `Super + Alt + P` opens a Shadow DOM overlay synced to Omarchy's live `colors.toml` theme—with category tabs (`Tab` / `>` / `@` / `#`), frecency-ranked actions, dual-monitor `W1`/`W2` badges, and inline `Ctrl + W/M/P/O` controls. |
+| **Interactive Cheatsheet** | `Super + Shift + K` opens a searchable keybinding reference where you can navigate with `↑`/`↓` or `Ctrl + J/K` and press `Enter` (or click) to run any shortcut directly. |
+| **Smart Auto-Grouping & Learning** | Groups unpinned tabs by semantic category or custom `tab-groups.json` rules, preserves 1-tab groups, collects singletons into `Other`, collapses safely without jumping into other groups, and learns from your manual grouping history. |
+| **Crash-Proof Snapshots & Stash** | Dual-writes 30 rolling multi-window snapshots every 5 minutes (`chrome.storage.local` + `~/.local/state/omarchrome/snapshots/`), includes a searchable Reading Stash, and auto-sleeps stale tabs after 24h. |
+| **Zero-Daemon Bridge & CLI** | Pure Python 3 stdlib Native Messaging host on `$XDG_RUNTIME_DIR/omarchrome.sock` (<5 ms roundtrips) + `omarchrome-cli` for terminal / `fzf` / `walker` tab control. |
+
+> [!TIP]
+> On restricted `chrome://` pages (Extensions, Settings, New Tab), `Super + Alt + P` and `Super + Shift + K` automatically open a centered floating popup (`palette.html`) styled with your active Omarchy theme.
+
+---
+
+## Quick Start
+
+### 1. Install Prerequisites
+
+```bash
+sudo pacman -S python jq
 ```
+
+### 2. Run the Installer
+
+```bash
+git clone https://github.com/tubook/omarchrome.git
+cd omarchrome
+./install.sh
+```
+
+`install.sh` automatically detects **Omarchy Lua** (`~/.config/hypr/hyprland.lua`) or **classic Hyprlang** (`~/.config/hypr/hyprland.conf`), installs the dispatcher, Native Messaging host, CLI (`~/.local/bin/omarchrome-cli`), and classifier (`~/.local/bin/omarchrome-classify`), registers `NativeMessagingHosts`, and reloads Hyprland.
+
+> To uninstall cleanly at any time, run `./install.sh --uninstall`.
+
+### 3. Load the Extension
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select `omarchrome/extension`.
+3. Confirm the pinned Extension ID is `gmgmefbhnpdeilebfbgpjdbaogeoakag` (derived automatically from `"key"` in `manifest.json`).
+4. Press `Super + Shift + K` on any webpage to open the interactive Shortcuts Cheatsheet.
 
 ---
 
 ## Keybindings
 
-### Keybinding Statistics
+| Layer | Count | Notes |
+| :--- | :---: | :--- |
+| **Hyprland 1:1 Omarchy Rebinds** | **22** | In-process native dispatch outside browser + automatic offline fallback |
+| **Hyprland Browser-Only Shortcuts** | **13** | Free key slots; preserves `Super + Alt + L` and `Super + Shift + Space` |
+| **Chrome MV3 Fallback Commands** | **4** | `Alt + Shift + {W,P,H,L}` fallback when Native Host is not used |
+| **In-Page & Overlay Controls** | **22** | `Alt + 1..9`, palette categories, inline tab mutations, cheatsheet run |
 
-| Layer | Category | Count | Notes |
-| :--- | :--- | :---: | :--- |
-| **Hyprland** (`hyprland/omarchrome.lua` & `hyprland/omarchrome.conf`) | 1:1 Omarchy Native Rebinds (Section 1) | **22** | In-process native dispatch outside browser + offline fallback |
-| **Hyprland** (`hyprland/omarchrome.lua` & `hyprland/omarchrome.conf`) | Browser-Only Shortcuts on Free Keys (Section 2) | **13** | Zero conflicts; preserves `Super+Alt+L` and `Super+Shift+Space` |
-| **Chrome MV3 Fallback** (`extension/manifest.json`) | Preset Global Commands | **4** | `Alt+Shift+{W,P,H,L}` fallback when Native Host is not used |
-| **In-Page & Overlay** (`extension/content.js` & `palette.html`) | Web Page & Palette/Cheatsheet Controls | **22** | `Alt+1..9` (9) + `↑/↓`, `Ctrl+K/J`, `PageUp/Down`, `Tab/Shift+Tab`, `Enter`, `Esc` + inline `Ctrl+W`, `Delete`, `Ctrl+M`, `Ctrl+P`, `Ctrl+O` |
-| **Total Active Hyprland Bindings** | — | **35** | Verified 0 duplicates via `hyprctl binds -j` |
+### Most-Used Shortcuts
 
----
+| Shortcut | Action |
+| :--- | :--- |
+| `Super + W` / `Q` | Smart close (tab → window; double-tap guard for pinned tabs) |
+| `Super + Arrows` | Adaptive prev/next tab & Hyprland window boundary crossing |
+| `Super + Shift + Arrows` | Reorder tab / Swap Hyprland window |
+| `Super + Alt + P` | Toggle Command Palette |
+| `Super + Shift + K` | Toggle Interactive Shortcuts Cheatsheet |
+| `Super + G` / `Super + Alt + G` | Toggle/collapse tab group (safe focus) / Ungroup or tear off |
+| `Super + Alt + W` / `A` / `U` | Send tab to other monitor / Stash tab / Auto-group unpinned tabs |
 
-### 1. Omarchy 1:1 Rebinds (`hyprland/omarchrome.lua` — 22 Bindings)
+<details>
+<summary><strong>All 22 Omarchy 1:1 Rebinds</strong> (<code>hyprland/omarchrome.lua</code> &amp; <code>omarchrome.conf</code>)</summary>
 
-Outside Chromium browsers (or if the extension is not loaded), every key below executes its original Omarchy native action with zero delay.
+<br />
+
+Outside Chromium browsers (or if the extension is offline), every key executes its original Omarchy native action with zero delay.
 
 | Shortcut | Inside Browser (Connected) | Outside Browser / Offline Fallback |
 | :--- | :--- | :--- |
-| `Super + W` / `Super + Q` | Smart close (close active tab, or window if last tab) | `hl.dsp.window.close()` |
-| `Super + Left` / `Right` | Horizontal tabs: prev/next tab + cross left/right window; Vertical tabs: focus left/right window | `hl.dsp.focus({ direction = "l" \| "r" })` |
-| `Super + Up` / `Down` | Vertical tabs: prev/next tab + cross up/down window; Horizontal tabs: focus up/down window | `hl.dsp.focus({ direction = "u" \| "d" })` |
-| `Super + Shift + Left` / `Right` | Horizontal tabs: reorder tab left/right; Vertical tabs: swap Hyprland window left/right | `hl.dsp.window.swap({ direction = "l" \| "r" })` |
-| `Super + Shift + Up` / `Down` | Vertical tabs: reorder tab up/down; Horizontal tabs: swap Hyprland window up/down | `hl.dsp.window.swap({ direction = "u" \| "d" })` |
-| `Super + O` | Toggle HTML5 Video Picture-in-Picture (falls back to window pop-out if no video is playing) | `omarchy-hyprland-window-pop` |
-| `Super + G` | Collapse/expand current tab group (creates a new group if ungrouped) | `hl.dsp.group.toggle()` |
+| `Super + W` / `Super + Q` | Smart close (active tab, or window on last tab; pinned double-tap guard) | `hl.dsp.window.close()` |
+| `Super + Left` / `Right` | Horizontal tabs: prev/next tab + edge cross; Vertical tabs: focus window | `hl.dsp.focus({ direction = "l" \| "r" })` |
+| `Super + Up` / `Down` | Vertical tabs: prev/next tab + edge cross; Horizontal tabs: focus window | `hl.dsp.focus({ direction = "u" \| "d" })` |
+| `Super + Shift + Left` / `Right` | Horizontal tabs: reorder tab; Vertical tabs: swap Hyprland window | `hl.dsp.window.swap({ direction = "l" \| "r" })` |
+| `Super + Shift + Up` / `Down` | Vertical tabs: reorder tab; Horizontal tabs: swap Hyprland window | `hl.dsp.window.swap({ direction = "u" \| "d" })` |
+| `Super + O` | Toggle HTML5 Video PiP (falls back to window pop-out if no video) | `omarchy-hyprland-window-pop` |
+| `Super + G` | Collapse/expand current tab group (creates group if ungrouped) | `hl.dsp.group.toggle()` |
 | `Super + Alt + G` | Ungroup active tab (or tear off to new tiling window if ungrouped) | `hl.dsp.window.move({ out_of_group = true })` |
-| `Super + Alt + 1..5` | Switch to tab group `1..5` (falls back to tab `1..5` if no groups exist) | `hl.dsp.group.active({ index = 1..5 })` |
-| `Super + Ctrl + Left` / `Right` | Navigate page **Back** / **Forward** | `hl.dsp.group.prev()` / `next()` |
-| `Super + Alt + Tab` / `Shift + Tab` | Cycle next / previous tab within the active tab group (or window if ungrouped) | `hl.dsp.group.next()` / `prev()` |
+| `Super + Alt + 1..5` | Switch to tab group `1..5` (falls back to tab `1..5`) | `hl.dsp.group.active({ index = 1..5 })` |
+| `Super + Ctrl + Left` / `Right` | Page **Back** / **Forward** | `hl.dsp.group.prev()` / `next()` |
+| `Super + Alt + Tab` / `Shift + Tab` | Cycle next / previous tab within the active tab group | `hl.dsp.group.next()` / `prev()` |
 
----
+</details>
 
-### 2. Browser-Only Shortcuts (`hyprland/omarchrome.lua` — 13 Bindings)
+<details>
+<summary><strong>All 13 Browser-Only Shortcuts</strong> (free Omarchy key slots)</summary>
 
-Bound to free Omarchy key slots (no-op outside Chromium browsers; preserves `Super + Alt + L` for layout cycling and `Super + Shift + Space` for toggling the top bar):
+<br />
 
 | Shortcut | Action |
 | :--- | :--- |
 | `Super + Alt + P` | Toggle Walker-style Command Palette |
-| `Super + Shift + K` | Toggle Searchable Shortcuts Cheatsheet |
+| `Super + Shift + K` | Toggle Interactive Shortcuts Cheatsheet |
 | `Super + Alt + W` | Send active tab to other monitor's Chrome window |
 | `Super + Alt + A` | Save active tab to Reading Stash and close it |
 | `Super + Alt + U` | Auto-group unpinned tabs by semantic type & custom rules |
@@ -113,179 +132,154 @@ Bound to free Omarchy key slots (no-op outside Chromium browsers; preserves `Sup
 | `Super + Alt + M` | Toggle mute on the active tab |
 | `Super + Alt + D` | Duplicate the active tab |
 | `Super + Alt + X` | Toggle pin on the active tab |
-| `Super + Alt + O` | Tear off active tab to a new window (or merge solo window back into main browser) |
+| `Super + Alt + O` | Tear off active tab to a new window (or merge solo window into main) |
 
----
+</details>
 
-### 3. Chrome MV3 Fallback Commands (`extension/manifest.json` — 4 Commands)
+<details>
+<summary><strong>Overlay, In-Page &amp; MV3 Fallback Shortcuts</strong></summary>
 
-Manifest V3 limits preset global commands to 4 slots. Omarchrome keeps MV3-compliant `Alt + Shift` bindings as a fallback when running without the Native Messaging host:
-
-| Command ID | Shortcut | Purpose |
-| :--- | :--- | :--- |
-| `smart-close` | `Alt + Shift + W` | Close active tab, or close window if last tab |
-| `toggle-palette` | `Alt + Shift + P` | Open / close the Shadow DOM command palette |
-| `tab-prev` | `Alt + Shift + H` | Switch to previous tab |
-| `tab-next` | `Alt + Shift + L` | Switch to next tab |
-
----
-
-### 4. Web Page & Overlay Shortcuts (`extension/content.js` & `palette.html` — 22 Shortcuts)
+<br />
 
 | Shortcut | Context | Action |
 | :--- | :--- | :--- |
-| `Alt + 1..9` | Web page (non-input focus) | Switch to tab group workspace `1..9` |
-| `Tab` / `Shift + Tab` | Command palette open | Cycle category tabs (`All / Tabs / Actions / Stash / Snapshots / Extensions`) |
-| `>` / `@` / `#` prefix | Command palette input | Quick-filter `Actions` (`>`), `Extensions` (`@`), or `Reading Stash` (`#`) |
-| `↑` / `↓` or `Ctrl + K` / `Ctrl + J` | Palette or Cheatsheet open | Move active selection up / down |
-| `PageUp` / `PageDown` | Cheatsheet open | Jump selection up / down by 8 shortcuts |
-| `Enter` | Palette or Cheatsheet open | Execute selected palette item or run selected cheatsheet shortcut |
-| `Ctrl + W` / `Delete` | Command palette (tab, session, stash, or profile selected) | Close selected tab or delete selected session / stash item / extension profile in-place |
-| `Ctrl + M` | Command palette (tab selected) | Toggle mute on selected tab in-place |
-| `Ctrl + P` | Command palette (tab selected) | Toggle pin on selected tab in-place |
-| `Ctrl + O` | Command palette (extension selected) | Open selected extension's options page |
-| `Esc` | Palette or Cheatsheet open | Close overlay / standalone popup |
+| `Alt + 1..9` | Web page (non-input) | Switch to tab group workspace `1..9` |
+| `Tab` / `Shift + Tab` | Command Palette | Cycle categories (`All / Tabs / Actions / Stash / Snapshots / Extensions`) |
+| `>` / `@` / `#` | Palette input prefix | Quick-filter `Actions` (`>`), `Extensions` (`@`), or `Reading Stash` (`#`) |
+| `↑` / `↓`, `Ctrl + K` / `J` | Palette or Cheatsheet | Move active selection up / down |
+| `PageUp` / `PageDown` | Cheatsheet | Jump selection by 8 rows |
+| `Enter` | Palette or Cheatsheet | Execute selected item or run selected shortcut |
+| `Ctrl + W` / `Delete` | Palette (row selected) | Close tab or delete saved session / stash item / extension profile in-place |
+| `Ctrl + M` / `Ctrl + P` | Palette (tab selected) | Toggle mute / pin in-place |
+| `Ctrl + O` | Palette (extension) | Open selected extension's options page |
+| `Esc` | Palette or Cheatsheet | Close overlay / standalone popup |
+| `Alt + Shift + {W,P,H,L}` | MV3 Fallback (4 slots) | `smart-close`, `toggle-palette`, `tab-prev`, `tab-next` without Native Host |
+
+</details>
 
 ---
 
-## Built-in Command Palette Actions
+## Command Palette
 
-Open the palette with `Super + Alt + P` (switch categories with `Tab` / `Shift + Tab`, or use prefixes `>` Actions, `@` Extensions, `#` Stash) and fuzzy-search across **Open Tabs**, **Saved Sessions**, **Reading Stash**, **Snapshots**, **Extensions & Profiles**, **Bookmarks**, **Recent History**, and **64 built-in actions**:
+Press `Super + Alt + P` to fuzzy-search across **Open Tabs**, **Saved Sessions**, **Reading Stash**, **Crash Snapshots**, **Installed Extensions & Profiles**, **Bookmarks**, **Recent History**, and **64 built-in actions**.
 
-- **Workspace Tab Groups**: `Workspace: Switch to Group 1..9`, `Workspace: Move Tab to Group 1..9`, `Workspace: Collapse All Groups`
-- **Workspace Sessions & Crash Snapshots**: `Session: Save Current Window as Workspace`, `Session: Save Active Tab Group as Workspace`, `Snapshot: Capture All Windows Now` (restore any of the last 30 multi-window snapshots directly from **Snapshots**)
-- **Knowledge Collection (Reading Stash)**: `Stash: Save Active Tab to Reading Stash`, `Stash: Save Active Tab Group to Reading Stash`, `Stash: Export Reading Stash as Markdown`, `Tab: Toggle Auto-Sleep Stale Tabs (Save RAM)`
-- **Tab Management & Dual-Monitor**: `Tab: New Tab`, `Tab: Reopen Closed Tab`, `Tab: Switch to Previous Active Tab (MRU)`, `Tab: Reload Tab`, `Tab: Move Tab Earlier`, `Tab: Move Tab Later`, `Tab: Send Tab to Other Chrome Window`, `Tab: Tear Off to New Window`, `Tab: Merge Window into Main Browser`, `Tab: Toggle Mute`, `Tab: Toggle Pin`, `Tab: Duplicate`, `Tab: Close Other Tabs`
-- **Tab Hygiene & Productivity**: `Tab: Deduplicate Open Tabs`, `Tab: Group Tabs by Domain`, `Tab: Sort Tabs by Domain`, `Tab: Discard Inactive Tabs (Save RAM)`, `Media: Mute All Audible Tabs`, `URL: Copy Markdown Link`, `Tab: Export Window Tabs as Markdown`
-- **Groups & Navigation**: `Group: Toggle Group / Collapse`, `Group: Auto-Group Tabs by Type`, `Group: Toggle Auto-Grouping by Type`, `Group: Toggle Focus Mode (Auto-Collapse Inactive Groups)`, `Group: Assign Current Site to Category`, `Group: Sync Rules from Bookmarks & History`, `Group: Learn Rules from Manual Grouping`, `Group: Ungroup All Tabs`, `Group: Ungroup or Tear Off`, `Navigation: Back`, `Navigation: Forward`
-- **Extension Manager**: Search any installed extension (`Enter` toggle on/off, `Ctrl + O` open options), `Extensions: Save Current Enabled Set as Profile`
-- **URL & Media**: `URL: Copy Clean URL`, `Media: Toggle Picture-in-Picture`
-- **Tab Direction Layout**: `Layout: Tab Direction Auto (Follow Chrome)`, `Layout: Horizontal Tabs (Super + Left/Right)`, `Layout: Vertical Tabs (Super + Up/Down)`
-- **Help**: `Help: Show Shortcuts Cheatsheet`
+<details>
+<summary><strong>Browse all 64 Built-in Actions by category</strong></summary>
+
+<br />
+
+| Category | Built-in Actions |
+| :--- | :--- |
+| **Workspace Groups** | `Switch to Group 1..9`, `Move Tab to Group 1..9`, `Collapse All Groups` |
+| **Sessions & Snapshots** | `Save Current Window as Workspace`, `Save Active Tab Group as Workspace`, `Capture All Windows Now`, restore any of 30 rolling snapshots |
+| **Reading Stash** | `Save Active Tab to Reading Stash`, `Save Active Tab Group to Reading Stash`, `Export Reading Stash as Markdown`, `Toggle Auto-Sleep Stale Tabs` |
+| **Tabs & Dual-Monitor** | `New Tab`, `Reopen Closed Tab`, `Previous Active Tab (MRU)`, `Reload`, `Move Tab Earlier/Later`, `Send Tab to Other Chrome Window`, `Tear Off`, `Merge Window`, `Toggle Mute/Pin`, `Duplicate`, `Close Other Tabs` |
+| **Tab Hygiene** | `Deduplicate Open Tabs`, `Group Tabs by Domain`, `Sort Tabs by Domain`, `Discard Inactive Tabs`, `Mute All Audible Tabs`, `Copy Markdown Link`, `Export Window Tabs as Markdown` |
+| **Smart Auto-Grouping** | `Auto-Group Tabs by Type`, `Toggle Auto-Grouping`, `Toggle Focus Mode`, `Assign Current Site to Category`, `Sync Rules from Bookmarks & History`, `Learn Rules from Manual Grouping`, `Ungroup All Tabs`, `Ungroup or Tear Off` |
+| **Extensions** | Fuzzy-search installed extensions (`Enter` toggle, `Ctrl + O` options), `Save Current Enabled Set as Profile` |
+| **URL, Media & Layout** | `Copy Clean URL`, `Toggle Picture-in-Picture`, `Navigation: Back/Forward`, `Tab Direction Auto / Horizontal / Vertical`, `Show Shortcuts Cheatsheet` |
+
+</details>
 
 ---
 
-## Cross-App CLI (`omarchrome-cli`)
+## Cross-App CLI
 
-`install.sh` installs `omarchrome-cli` to `~/.local/bin/omarchrome-cli`, allowing you to search and control Chrome tabs from any terminal, script, or Omarchy launcher:
+`install.sh` symlinks `omarchrome-cli` into `~/.local/bin/omarchrome-cli` for terminals, scripts, `fzf`, and `walker`:
 
 ```bash
 omarchrome-cli list-tabs          # Print open tabs as TSV (tabId, title, url)
-omarchrome-cli list-tabs --json   # Print open tabs as JSON
-omarchrome-cli search             # Interactive fuzzy picker (fzf / walker --dmenu) -> focuses tab & Chrome window
-omarchrome-cli focus-tab <tabId>  # Focus a specific tab and its Chrome window
+omarchrome-cli list-tabs --json   # Print open tabs as raw JSON
+omarchrome-cli search             # Interactive fuzzy picker (fzf / walker --dmenu)
+omarchrome-cli focus-tab <tabId>  # Activate tab and focus its Chrome window
 omarchrome-cli open <url>         # Open URL in the focused Chrome window
-omarchrome-cli action <actionId>  # Trigger any Omarchrome action (e.g. tab-deduplicate)
-omarchrome-cli sync-rules         # Analyze bookmarks & history (offline) to update tab-groups.json
-omarchrome-cli learn-rules        # Learn & update tab-groups.json from manual tab-grouping history
+omarchrome-cli action <actionId>  # Trigger any action (e.g. tab-deduplicate)
+omarchrome-cli sync-rules         # Analyze bookmarks & history offline -> tab-groups.json
+omarchrome-cli learn-rules        # Learn & update rules from manual tab-grouping history
 omarchrome-cli sync-rules --ai ollama --dry-run  # Optional AI clustering (ollama | gemini | openai)
 ```
 
 ---
 
-## Installation
+## Architecture
 
-### Prerequisites
+No background systemd daemon required—Chrome spawns and reaps `omarchrome-host.py` automatically via Native Messaging:
 
-Install `python`, `jq`, and `hyprctl` (standard on Arch Linux / Omarchy):
-
-```bash
-sudo pacman -S python jq
+```mermaid
+flowchart TD
+    Key["Hyprland / Omarchy Lua Keybind<br/>(hyprland/omarchrome.lua)"] --> Check{"Active window<br/>is Chromium?"}
+    Check -- "No" --> Native["In-Process Native Lua<br/>hl.dsp.window.close / focus / swap / group"]
+    Check -- "Yes" --> Dispatch["omarchrome-dispatch.sh<br/>UNIX Socket ($XDG_RUNTIME_DIR/omarchrome.sock)"]
+    Dispatch -- "Offline / Timeout" --> Fallback["Safe Hyprland Fallback<br/>hl.dsp.* / omarchy-hyprland-window-pop"]
+    Dispatch -- "< 5ms JSON" --> Host["native-host/omarchrome-host.py<br/>(Python 3 stdlib · theme · orientation · snapshots)"]
+    Host --> Ext["Chrome MV3 Service Worker<br/>(extension/background.js · lastFocusedWindow)"]
+    Ext --> Actions["Tabs · Groups · Stash · Snapshots · Extensions"]
+    Ext --> Edge["Edge / Swap Directive<br/>hyprctl dispatch hl.dsp.focus / swap"]
+    Ext --> UI["Shadow DOM Overlays / palette.html<br/>Command Palette &amp; Interactive Cheatsheet"]
 ```
-
-### 1. Install Hyprland Integration & Native Messaging Host
-
-```bash
-git clone https://github.com/tubook/omarchrome.git
-cd omarchrome
-./install.sh
-```
-
-`install.sh` automatically performs the following steps:
-1. Detects **Omarchy Lua mode** (`~/.config/hypr/hyprland.lua`) or **classic Hyprlang mode** (`~/.config/hypr/hyprland.conf`).
-2. Installs `omarchrome-dispatch.sh`, `omarchrome-host.py`, `omarchrome-cli.sh`, and `omarchrome-classify.py` into `~/.config/hypr/omarchrome/` (with `~/.local/bin/omarchrome-cli` and `~/.local/bin/omarchrome-classify` symlinks) and marks them executable.
-3. Installs `~/.config/hypr/omarchrome.lua` (wiring `require("hypr.omarchrome")` into `hyprland.lua`) or `omarchrome.conf` (sourcing in `hyprland.conf`) idempotently.
-4. Registers `NativeMessagingHosts/com.omarchrome.host.json` for Chrome, Chromium, Brave, and Edge (pinned to deterministic Extension ID `gmgmefbhnpdeilebfbgpjdbaogeoakag`).
-5. Reloads Hyprland if an active session is detected.
-
-To uninstall cleanly:
-
-```bash
-./install.sh --uninstall
-```
-
-### 2. Load the Chrome / Chromium Extension
-
-1. Open `chrome://extensions` in Chrome, Chromium, Brave, or Edge.
-2. Toggle **Developer mode** on (top-right corner).
-3. Click **Load unpacked** and select the `omarchrome/extension` folder.
-4. Verify the assigned Extension ID is `gmgmefbhnpdeilebfbgpjdbaogeoakag` (fixed automatically via the `"key"` field in `manifest.json`). Chrome immediately starts `omarchrome-host.py` and opens `$XDG_RUNTIME_DIR/omarchrome.sock`.
-5. Press `Super + Shift + K` on any normal webpage to open the Omarchrome Shortcuts Cheatsheet.
 
 ---
 
 ## Troubleshooting
 
-### 1. Verify Native Messaging Bridge & Socket
+<details>
+<summary><strong>1. Verify Native Messaging Bridge &amp; UNIX Socket</strong></summary>
 
-Check that Chrome spawned `omarchrome-host.py` and the UNIX socket exists:
+<br />
 
 ```bash
 ls -la "${XDG_RUNTIME_DIR:-/tmp}/omarchrome.sock"
 pgrep -af omarchrome-host.py
 ```
 
-If the socket is missing after updating files, click the **Reload** icon on the Omarchrome card in `chrome://extensions` so Chrome restarts the service worker and Native Messaging host.
+If the socket is missing after updating files, click **Reload** on the Omarchrome card in `chrome://extensions` and refresh (`F5`) already-open web pages.
 
-### 2. Horizontal vs. Vertical Tab Direction
+</details>
 
-By default (`auto` mode), `omarchrome-host.py` reads `vertical_tabs.enabled` from your browser's `Default/Preferences` file. To override it manually at any time without reloading Hyprland, open the Command Palette (`Super + Alt + P`) and pick:
-- `Layout: Tab Direction Auto (Follow Chrome)`
-- `Layout: Horizontal Tabs (Super + Left/Right)`
-- `Layout: Vertical Tabs (Super + Up/Down)`
+<details>
+<summary><strong>2. Horizontal vs. Vertical Tab Direction</strong></summary>
 
-The override is persisted in `~/.local/state/omarchrome/tab-orientation`.
+<br />
 
-### 3. Window Class Mismatch
+By default (`auto` mode), `omarchrome-host.py` reads `vertical_tabs.enabled` from Chrome's `Default/Preferences`. Override anytime from the Command Palette (`Layout: Tab Direction Auto / Horizontal / Vertical`); overrides persist in `~/.local/state/omarchrome/tab-orientation`.
 
-Omarchrome matches the focused window's `.class` (case-insensitively) against `google-chrome`, `chromium`, `brave-browser`, and `microsoft-edge`. Check your browser's exact Hyprland class while focused:
+</details>
+
+<details>
+<summary><strong>3. Custom Auto-Grouping Rules &amp; Manual Rule Learning</strong></summary>
+
+<br />
+
+- Copy [hyprland/tab-groups.example.json](hyprland/tab-groups.example.json) to `~/.config/hypr/omarchrome/tab-groups.json` (set `"locked": true` to protect rules from auto-sync)—changes hot-reload automatically.
+- Run `omarchrome-cli sync-rules` (offline bookmark/history analysis) or `omarchrome-cli learn-rules` (summarizes manual tab-group moves logged to `~/.local/state/omarchrome/group-events.jsonl`).
+- Existing groups stay intact down to 1 tab, and collapsing an active group focuses an ungrouped/pinned tab (or opens a new tab) instead of jumping into another group.
+
+</details>
+
+<details>
+<summary><strong>4. Other Chromium Forks (Window Class Mismatch)</strong></summary>
+
+<br />
+
+Check your browser's exact Hyprland class while focused:
 
 ```bash
 hyprctl activewindow -j | jq -r '.class'
 ```
 
-If you use another Chromium fork (for example, `vivaldi-stable` or `ungoogled-chromium`), add its class to `CHROMIUM_CLASSES` in `~/.config/hypr/omarchrome.lua` and `BROWSER_CLASS_REGEX` in `~/.config/hypr/omarchrome/omarchrome-dispatch.sh`, then run `hyprctl reload`.
+Add non-standard classes (e.g. `vivaldi-stable`) to `CHROMIUM_CLASSES` in `~/.config/hypr/omarchrome.lua` and `BROWSER_CLASS_REGEX` in `~/.config/hypr/omarchrome/omarchrome-dispatch.sh`, then run `hyprctl reload`.
 
-### 4. Internal `chrome://` Pages
-
-Chrome forbids content script injection on internal pages (`chrome://extensions`, `chrome://settings`, `chrome://newtab`, Chrome Web Store). On these pages, `Super + Alt + P` (Command Palette) and `Super + Shift + K` (Shortcuts Cheatsheet) automatically open a centered floating standalone popup (`palette.html`) styled with your active Omarchy theme, while all tab, group, session, and navigation actions continue to work normally.
-
-### 5. Custom Auto-Grouping Rules (`tab-groups.json`) & Smart Classifier
-
-Auto tab grouping by type is enabled by default and can be paused or resumed anytime via `Group: Toggle Auto-Grouping by Type` in the Command Palette.
-
-- **Manual customization**: Copy [hyprland/tab-groups.example.json](hyprland/tab-groups.example.json) to `~/.config/hypr/omarchrome/tab-groups.json` (set `"locked": true` on rules you never want overwritten)—changes hot-reload automatically without restarting Chrome.
-- **Automatic bookmark & history analysis**: Run `omarchrome-cli sync-rules` (or `omarchrome-classify`) to analyze your Chrome/Chromium bookmarks and browsing history offline and dynamically update `~/.config/hypr/omarchrome/tab-groups.json`. Pass `--dry-run` to preview, or `--ai ollama|gemini|openai` to cluster remaining unclassified domains using privacy-sanitized domain + title summaries.
-- **Manual grouping rule learning**: Whenever you manually move or group tabs in Chrome, Omarchrome logs domain-to-group events to `~/.local/state/omarchrome/group-events.jsonl`. Run `Group: Learn Rules from Manual Grouping` in the Command Palette (or `omarchrome-cli learn-rules`) to promote repeated manual patterns into `tab-groups.json` rules automatically.
-- **1-tab group preservation & safe collapse**: Existing tab groups are kept intact even when reduced to 1 tab, and collapsing an active group (`Super + G` or `Workspace: Collapse All Groups`) focuses an ungrouped/pinned tab (or opens a new tab) instead of pulling focus into another group.
+</details>
 
 ---
 
-## Testing
-
-Run the full local test suite (also executed automatically in `.github/workflows/ci.yml`):
+## Testing & Contributing
 
 ```bash
-python3 -m unittest discover -s tests -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 node --test tests/test_extension.mjs
 ```
 
----
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for local debugging instructions and Conventional Commits guidelines.
-
-## License
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for local debugging, Conventional Commits, and PR guidelines.
 
 Released under the [MIT License](LICENSE).
