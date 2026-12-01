@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en" class="oc-standalone">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Omarchrome Palette</title>
+    <link rel="stylesheet" href="palette.css" />
+  </head>
+  <body class="oc-standalone">
+    <div id="palette-backdrop" class="oc-backdrop" hidden>
+      <div class="oc-panel" role="dialog" aria-modal="true" aria-label="Omarchrome Command Palette">
+        <div class="oc-header">
+          <span class="oc-prompt">&gt;</span>
+          <input
+            id="palette-input"
+            type="text"
+            class="oc-input"
+            placeholder="Search tabs, actions, sessions, bookmarks, history..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <span id="palette-count" class="oc-count">0</span>
+        </div>
+        <div id="palette-mode-banner" class="oc-mode-banner" hidden></div>
+        <div id="palette-list" class="oc-list" role="listbox"></div>
+        <div class="oc-footer">
+          <div class="oc-hints">
+            <span class="oc-hint"><kbd class="oc-kbd">↑/↓</kbd><kbd class="oc-kbd">Ctrl+J/K</kbd></span>
+            <span class="oc-hint"><kbd class="oc-kbd">Enter</kbd></span>
+            <span class="oc-hint"><kbd class="oc-kbd">Esc</kbd></span>
+          </div>
+          <span id="palette-inline-hints" class="oc-inline-hints"></span>
+          <span class="oc-brand">omarchrome</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="cheatsheet-backdrop" class="oc-backdrop oc-cheatsheet-backdrop" hidden>
+      <div class="oc-panel oc-cs-panel" role="dialog" aria-modal="true" aria-label="Omarchrome Keybindings">
+        <div class="oc-cs-titlebar">
+          <span class="oc-cs-title">Omarchrome Keybindings</span>
+          <span id="cs-mode" class="oc-cs-mode">Adaptive Tabs</span>
+        </div>
+        <div class="oc-header">
+          <span class="oc-prompt">&gt;</span>
+          <input
+            id="cs-input"
+            type="text"
+            class="oc-input oc-cs-input"
+            placeholder="Filter shortcuts..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <span id="cs-count" class="oc-count oc-cs-count">0</span>
+        </div>
+        <div id="cs-body" class="oc-cs-body"></div>
+        <div class="oc-footer">
+          <div class="oc-hints">
+            <span class="oc-hint"><kbd class="oc-kbd">↑/↓</kbd><kbd class="oc-kbd">Ctrl+J/K</kbd></span>
+            <span class="oc-hint"><kbd class="oc-kbd">Enter</kbd> run</span>
+            <span class="oc-hint"><kbd class="oc-kbd">Esc</kbd> close</span>
+          </div>
+          <span class="oc-brand">omarchrome</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="oc-toast" role="status" aria-live="polite"></div>
+    <script src="palette-page.js"></script>
+  </body>
+</html>

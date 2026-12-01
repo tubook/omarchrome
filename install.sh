@@ -14,6 +14,11 @@ readonly HYPR_LUA="$HYPR_DIR/hyprland.lua"
 readonly HYPR_CONF="$HYPR_DIR/hyprland.conf"
 readonly INSTALL_DIR="$HYPR_DIR/omarchrome"
 readonly HOST_INSTALL_FILE="$INSTALL_DIR/omarchrome-host.py"
+readonly CLI_INSTALL_FILE="$INSTALL_DIR/omarchrome-cli.sh"
+readonly CLASSIFY_INSTALL_FILE="$INSTALL_DIR/omarchrome-classify.py"
+readonly LOCAL_BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
+readonly CLI_SYMLINK="$LOCAL_BIN_DIR/omarchrome-cli"
+readonly CLASSIFY_SYMLINK="$LOCAL_BIN_DIR/omarchrome-classify"
 readonly HOST_MANIFEST_NAME="com.omarchrome.host.json"
 readonly HOST_MANIFEST_TPL="$SCRIPT_DIR/native-host/com.omarchrome.host.json.tpl"
 readonly LUA_INSTALL_FILE="$HYPR_DIR/omarchrome.lua"
@@ -70,12 +75,22 @@ install_hyprland_files() {
     cp "$SCRIPT_DIR/native-host/omarchrome-host.py" "$HOST_INSTALL_FILE"
     chmod +x "$HOST_INSTALL_FILE"
 
+    chmod +x "$SCRIPT_DIR/cli/omarchrome-cli.sh"
+    cp "$SCRIPT_DIR/cli/omarchrome-cli.sh" "$CLI_INSTALL_FILE"
+    chmod +x "$CLI_INSTALL_FILE"
+    chmod +x "$SCRIPT_DIR/cli/omarchrome-classify.py"
+    cp "$SCRIPT_DIR/cli/omarchrome-classify.py" "$CLASSIFY_INSTALL_FILE"
+    chmod +x "$CLASSIFY_INSTALL_FILE"
+    mkdir -p "$LOCAL_BIN_DIR"
+    ln -sf "$CLI_INSTALL_FILE" "$CLI_SYMLINK"
+    ln -sf "$CLASSIFY_INSTALL_FILE" "$CLASSIFY_SYMLINK"
+
     if is_lua_config; then
         cp "$SCRIPT_DIR/hyprland/omarchrome.lua" "$LUA_INSTALL_FILE"
-        info "Installed Hyprland dispatcher & native host to $INSTALL_DIR and Lua module to $LUA_INSTALL_FILE."
+        info "Installed Hyprland dispatcher, native host, and CLI to $INSTALL_DIR ($CLI_SYMLINK) and Lua module to $LUA_INSTALL_FILE."
     else
         cp "$SCRIPT_DIR/hyprland/omarchrome.conf" "$INSTALL_DIR/omarchrome.conf"
-        info "Installed Hyprland files & native host to $INSTALL_DIR."
+        info "Installed Hyprland files, native host, and CLI to $INSTALL_DIR ($CLI_SYMLINK)."
     fi
 }
 
@@ -211,6 +226,16 @@ uninstall() {
             info "Removed $manifest_file."
         fi
     done
+
+    if [[ -L "$CLI_SYMLINK" || -f "$CLI_SYMLINK" ]]; then
+        rm -f "$CLI_SYMLINK"
+        info "Removed $CLI_SYMLINK."
+    fi
+
+    if [[ -L "$CLASSIFY_SYMLINK" || -f "$CLASSIFY_SYMLINK" ]]; then
+        rm -f "$CLASSIFY_SYMLINK"
+        info "Removed $CLASSIFY_SYMLINK."
+    fi
 
     if [[ -d "$INSTALL_DIR" ]]; then
         rm -rf "$INSTALL_DIR"

@@ -1,0 +1,21 @@
+{
+  "rules": [
+    {
+      "name": "Work",
+      "color": "orange",
+      "patterns": [
+        "*.company.com",
+        "jira.company.internal",
+        "confluence.company.internal"
+      ]
+    },
+    {
+      "name": "Local",
+      "color": "cyan",
+      "patterns": [
+        "localhost",
+        "127.0.0.1"
+      ]
+    }
+  ]
+}

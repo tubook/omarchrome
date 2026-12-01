@@ -4,6 +4,10 @@ dist/
 *.crx
 *.pem
 
+# Python bytecode
+__pycache__/
+*.py[cod]
+
 # OS metadata
 .DS_Store
 Thumbs.db

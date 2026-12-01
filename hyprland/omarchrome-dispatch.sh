@@ -33,6 +33,9 @@ Actions:
   tab-toggle-mute|pin        Toggle mute or pin on active tab
   tab-duplicate              Duplicate active tab
   tab-tear-or-merge          Tear off active tab to new window or merge single-tab window
+  tab-send-other-window      Move active tab to the Chrome window on the other monitor
+  stash-active-tab           Save active tab to Reading Stash and close it
+  group-auto-organize        Auto-group unpinned tabs by semantic type & custom rules
   url-copy-clean             Copy cleaned URL of active tab inside browser
   media-toggle-pip           Toggle Picture-in-Picture on active tab inside browser
 EOF
@@ -201,7 +204,7 @@ main() {
 
     local action="$1"
     case "$action" in
-        smart-close|nav-left|nav-right|nav-up|nav-down|swap-left|swap-right|swap-up|swap-down|tab-prev|tab-next|pop-or-pip|group-toggle|group-ungroup-or-tearoff|group-or-tab-[1-5]|history-back|history-forward|group-tab-prev|group-tab-next|toggle-palette|toggle-cheatsheet|tab-new|tab-reopen|tab-mru|tab-reload|tab-toggle-mute|tab-duplicate|tab-toggle-pin|tab-tear-or-merge|url-copy-clean|media-toggle-pip)
+        smart-close|nav-left|nav-right|nav-up|nav-down|swap-left|swap-right|swap-up|swap-down|tab-prev|tab-next|pop-or-pip|group-toggle|group-ungroup-or-tearoff|group-or-tab-[1-5]|history-back|history-forward|group-tab-prev|group-tab-next|toggle-palette|toggle-cheatsheet|tab-new|tab-reopen|tab-mru|tab-reload|tab-toggle-mute|tab-duplicate|tab-toggle-pin|tab-tear-or-merge|tab-send-other-window|stash-active-tab|group-auto-organize|url-copy-clean|media-toggle-pip)
             ;;
         *)
             usage

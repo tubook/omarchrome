@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
 """Omarchrome Native Messaging Host.
 
-Bridges local UNIX domain socket requests from omarchrome-dispatch.sh to the
-Chrome/Chromium Manifest V3 extension over Native Messaging stdio framing.
+Bridges local UNIX domain socket requests from omarchrome-dispatch.sh and
+omarchrome-cli.sh to the Chrome/Chromium Manifest V3 extension over Native
+Messaging stdio framing.
 Supports adaptive horizontal/vertical tab navigation by inspecting Chrome's
-Preferences (`vertical_tabs.enabled`) or manual override state file.
+Preferences (`vertical_tabs.enabled`) or manual override state file, and
+Omarchy theme synchronization from `colors.toml`.
 Pure Python 3 standard library, zero external dependencies.
 """
 
 import json
 import os
+import re
 import signal
 import socket
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
+import time
 import uuid
 
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - Python < 3.11 fallback
+    tomllib = None
+
 MAX_MESSAGE_BYTES = 10 * 1024 * 1024
-MAX_SOCKET_LINE_BYTES = 64 * 1024
+MAX_SOCKET_LINE_BYTES = 2 * 1024 * 1024
 REQUEST_TIMEOUT_SEC = float(os.environ.get("OMARCHROME_HOST_TIMEOUT", "0.3"))
 
 BROWSER_PREFS_RELPATHS = {
@@ -30,6 +41,8 @@ BROWSER_PREFS_RELPATHS = {
 
 FALLBACK_BROWSER_ORDER = ("google-chrome", "chromium")
 VALID_ORIENTATION_MODES = ("auto", "horizontal", "vertical")
+VALID_TAB_GROUP_COLORS = ("grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange")
+TOML_KV_RE = re.compile(r'^\s*([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"\s*(?:#.*)?$')
 
 
 def get_socket_path() -> str:
@@ -44,9 +57,57 @@ def get_config_home() -> str:
     return os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
 
 
+def get_state_home() -> str:
+    return os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+
+
 def get_state_file_path() -> str:
-    state_home = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return os.path.join(state_home, "omarchrome", "tab-orientation")
+    return os.path.join(get_state_home(), "omarchrome", "tab-orientation")
+
+
+def get_tab_group_rules_path() -> str:
+    return os.path.join(get_config_home(), "hypr", "omarchrome", "tab-groups.json")
+
+
+def get_snapshots_dir() -> str:
+    return os.path.join(get_state_home(), "omarchrome", "snapshots")
+
+
+def get_group_events_path() -> str:
+    return os.path.join(get_state_home(), "omarchrome", "group-events.jsonl")
+
+
+MAX_GROUP_EVENTS = 2000
+SAFE_SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+
+
+def find_classifier_script() -> str | None:
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = (
+        os.path.join(here, "omarchrome-classify.py"),
+        os.path.join(get_config_home(), "hypr", "omarchrome", "omarchrome-classify.py"),
+        os.path.abspath(os.path.join(here, "..", "cli", "omarchrome-classify.py")),
+    )
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def get_omarchy_theme_candidates() -> tuple[str, str]:
+    return (
+        os.path.join(get_state_home(), "omarchy", "current", "theme", "colors.toml"),
+        os.path.join(get_config_home(), "omarchy", "current", "theme", "colors.toml"),
+    )
+
+
+def parse_simple_toml(text: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for line in text.splitlines():
+        match = TOML_KV_RE.match(line)
+        if match:
+            parsed[match.group(1)] = match.group(2)
+    return parsed
 
 
 def read_exact(stream, num_bytes: int) -> bytes | None:
@@ -82,6 +143,10 @@ class OmarchromeNativeHost:
         self.pending: dict[str, tuple[threading.Event, list[dict]]] = {}
         self.prefs_cache_lock = threading.Lock()
         self.prefs_cache: dict[str, tuple[int, int, str]] = {}
+        self.theme_cache_lock = threading.Lock()
+        self.theme_cache: dict[str, tuple[int, int, int, int, dict]] = {}
+        self.rules_cache_lock = threading.Lock()
+        self.rules_cache: dict[str, tuple[int, int, list[dict]]] = {}
         self.stop_event = threading.Event()
         self.server_sock: socket.socket | None = None
 
@@ -113,12 +178,12 @@ class OmarchromeNativeHost:
         return "auto"
 
     def resolve_tab_orientation(self, browser_class: str = "") -> str:
-        # Check user override state file first (horizontal / vertical)
+        # Check manual override state file first (horizontal / vertical).
         override = self._read_override_mode()
         if override in ("horizontal", "vertical"):
             return override
 
-        # Auto mode: read vertical_tabs.enabled from browser Default/Preferences, cached by (mtime_ns, size)
+        # Auto mode: inspect browser Default/Preferences vertical_tabs.enabled, cached by (mtime_ns, size).
         prefs_path = self._find_prefs_path(browser_class)
         if not prefs_path:
             return "horizontal"
@@ -148,6 +213,103 @@ class OmarchromeNativeHost:
             self.prefs_cache[prefs_path] = (st.st_mtime_ns, st.st_size, orientation)
 
         return orientation
+
+    def resolve_omarchy_theme(self) -> dict | None:
+        colors_path = None
+        for candidate in get_omarchy_theme_candidates():
+            if os.path.isfile(candidate):
+                colors_path = candidate
+                break
+
+        if not colors_path:
+            return None
+
+        try:
+            st = os.stat(colors_path)
+        except OSError:
+            return None
+
+        theme_dir = os.path.dirname(colors_path)
+        name_candidates = (
+            os.path.join(os.path.dirname(theme_dir), "theme.name"),
+            os.path.join(theme_dir, "theme.name"),
+        )
+        theme_name_path = ""
+        name_mtime = 0
+        name_size = 0
+        for candidate_name in name_candidates:
+            try:
+                name_st = os.stat(candidate_name)
+                theme_name_path = candidate_name
+                name_mtime = name_st.st_mtime_ns
+                name_size = name_st.st_size
+                break
+            except OSError:
+                continue
+
+        with self.theme_cache_lock:
+            cached = self.theme_cache.get(colors_path)
+            if (
+                cached is not None
+                and cached[0] == st.st_mtime_ns
+                and cached[1] == st.st_size
+                and cached[2] == name_mtime
+                and cached[3] == name_size
+            ):
+                return dict(cached[4])
+
+        try:
+            with open(colors_path, "r", encoding="utf-8") as fh:
+                raw_text = fh.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+
+        if tomllib is not None:
+            try:
+                data = tomllib.loads(raw_text)
+            except Exception:
+                data = parse_simple_toml(raw_text)
+        else:
+            data = parse_simple_toml(raw_text)
+
+        if not isinstance(data, dict):
+            return None
+
+        theme_name = ""
+        if theme_name_path:
+            try:
+                with open(theme_name_path, "r", encoding="utf-8") as fh:
+                    theme_name = fh.read().strip()
+            except OSError:
+                pass
+
+        raw_mode = str(data.get("mode") or "").strip().lower()
+        mode = "light" if raw_mode == "light" else "dark"
+
+        theme = {
+            "name": theme_name,
+            "mode": mode,
+            "bg": str(data.get("background") or ""),
+            "bgDark": str(data.get("dark_background") or ""),
+            "bgLight": str(data.get("lighter_background") or ""),
+            "fg": str(data.get("foreground") or ""),
+            "fgMuted": str(data.get("dark_foreground") or ""),
+            "fgBright": str(data.get("bright_foreground") or ""),
+            "accent": str(data.get("accent") or ""),
+            "selection": str(data.get("selection") or ""),
+            "border": str(data.get("muted") or ""),
+        }
+
+        with self.theme_cache_lock:
+            self.theme_cache[colors_path] = (
+                st.st_mtime_ns,
+                st.st_size,
+                name_mtime,
+                name_size,
+                dict(theme),
+            )
+
+        return theme
 
     def _handle_set_tab_orientation(self, msg: dict) -> None:
         mode = str(msg.get("mode") or "").strip().lower()
@@ -191,6 +353,397 @@ class OmarchromeNativeHost:
             "effective": self.resolve_tab_orientation(""),
         }
         req_id = msg.get("id")
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def resolve_tab_group_rules(self) -> list[dict]:
+        rules_path = get_tab_group_rules_path()
+        try:
+            st = os.stat(rules_path)
+        except OSError:
+            return []
+
+        with self.rules_cache_lock:
+            cached = self.rules_cache.get(rules_path)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                return [dict(item) for item in cached[2]]
+
+        rules: list[dict] = []
+        try:
+            with open(rules_path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            entries = raw.get("rules", []) if isinstance(raw, dict) else raw
+            if isinstance(entries, list):
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    name = str(entry.get("name") or "").strip()
+                    raw_patterns = entry.get("patterns")
+                    if not name or not isinstance(raw_patterns, list):
+                        continue
+                    patterns = [
+                        str(p).strip().lower()
+                        for p in raw_patterns
+                        if isinstance(p, str) and p.strip()
+                    ]
+                    if not patterns:
+                        continue
+                    raw_color = str(entry.get("color") or "grey").strip().lower()
+                    color = raw_color if raw_color in VALID_TAB_GROUP_COLORS else "grey"
+                    rules.append({"name": name, "color": color, "patterns": patterns})
+        except (OSError, ValueError, TypeError):
+            rules = []
+
+        with self.rules_cache_lock:
+            self.rules_cache[rules_path] = (st.st_mtime_ns, st.st_size, [dict(item) for item in rules])
+
+        return rules
+
+    def _handle_get_theme(self, msg: dict) -> None:
+        resp: dict = {
+            "ok": True,
+            "theme": self.resolve_omarchy_theme(),
+        }
+        req_id = msg.get("id")
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def _handle_get_tab_group_rules(self, msg: dict) -> None:
+        resp: dict = {
+            "ok": True,
+            "rules": self.resolve_tab_group_rules(),
+        }
+        req_id = msg.get("id")
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def _handle_sync_tab_group_rules(self, msg: dict) -> None:
+        req_id = msg.get("id")
+        classifier = find_classifier_script()
+        if not classifier:
+            resp: dict = {
+                "ok": False,
+                "message": "omarchrome-classify.py not found",
+            }
+            if req_id is not None:
+                resp["id"] = req_id
+            self.write_native_message(resp)
+            return
+
+        cmd = [sys.executable, classifier, "--json"]
+        ai_provider = str(msg.get("ai") or "none").strip().lower()
+        if ai_provider in ("ollama", "gemini", "openai"):
+            cmd.extend(["--ai", ai_provider])
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err_msg = (proc.stderr or proc.stdout or "classifier failed").strip()
+                resp = {"ok": False, "message": err_msg}
+            else:
+                summary = json.loads(proc.stdout or "{}")
+                rules = self.resolve_tab_group_rules()
+                resp = {
+                    "ok": True,
+                    "domainsAnalyzed": int(summary.get("domainsAnalyzed") or 0),
+                    "rulesCount": len(rules),
+                    "rules": rules,
+                }
+        except Exception as exc:
+            resp = {"ok": False, "message": f"failed to sync rules: {exc}"}
+
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def _handle_assign_tab_group_rule(self, msg: dict) -> None:
+        req_id = msg.get("id")
+        domain = str(msg.get("domain") or "").strip().lower()
+        category = str(msg.get("category") or "").strip()
+        raw_color = str(msg.get("color") or "").strip().lower()
+
+        if not domain or not category:
+            resp: dict = {"ok": False, "message": "domain and category are required"}
+            if req_id is not None:
+                resp["id"] = req_id
+            self.write_native_message(resp)
+            return
+
+        if domain.startswith("www."):
+            domain = domain[4:]
+
+        rules_path = get_tab_group_rules_path()
+        try:
+            existing_rules: list[dict] = []
+            if os.path.isfile(rules_path):
+                with open(rules_path, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                entries = raw.get("rules", []) if isinstance(raw, dict) else raw
+                if isinstance(entries, list):
+                    existing_rules = [dict(e) for e in entries if isinstance(e, dict)]
+
+            cleaned_rules: list[dict] = []
+            target_rule: dict | None = None
+            for entry in existing_rules:
+                name = str(entry.get("name") or "").strip()
+                pats = [
+                    str(p).strip().lower()
+                    for p in (entry.get("patterns") or [])
+                    if isinstance(p, str) and p.strip()
+                ]
+                if name.lower() == category.lower():
+                    if domain not in pats:
+                        pats.append(domain)
+                    entry["name"] = name or category
+                    entry["patterns"] = pats
+                    entry["locked"] = True
+                    if raw_color in VALID_TAB_GROUP_COLORS:
+                        entry["color"] = raw_color
+                    elif str(entry.get("color") or "").lower() not in VALID_TAB_GROUP_COLORS:
+                        entry["color"] = "blue"
+                    target_rule = entry
+                    cleaned_rules.append(entry)
+                else:
+                    filtered = [p for p in pats if p != domain]
+                    if filtered:
+                        entry["patterns"] = filtered
+                        cleaned_rules.append(entry)
+
+            if target_rule is None:
+                color = raw_color if raw_color in VALID_TAB_GROUP_COLORS else "blue"
+                target_rule = {
+                    "name": category,
+                    "color": color,
+                    "patterns": [domain],
+                    "locked": True,
+                }
+                cleaned_rules.insert(0, target_rule)
+
+            os.makedirs(os.path.dirname(rules_path), exist_ok=True)
+            payload = {
+                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "rules": cleaned_rules,
+            }
+            tmp_fd, tmp_path = tempfile.mkstemp(
+                prefix=".tab-groups.",
+                suffix=".tmp",
+                dir=os.path.dirname(rules_path),
+            )
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, indent=2, ensure_ascii=False)
+                    fh.write("\n")
+                os.replace(tmp_path, rules_path)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
+
+            rules = self.resolve_tab_group_rules()
+            resp = {
+                "ok": True,
+                "domain": domain,
+                "category": target_rule["name"],
+                "color": target_rule["color"],
+                "rules": rules,
+            }
+        except Exception as exc:
+            resp = {"ok": False, "message": f"failed to assign rule: {exc}"}
+
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def _handle_save_snapshot(self, msg: dict) -> None:
+        req_id = msg.get("id")
+        snapshot = msg.get("snapshot")
+        max_snapshots = max(5, min(100, int(msg.get("maxSnapshots") or 30)))
+
+        if not isinstance(snapshot, dict) or not snapshot.get("id"):
+            resp: dict = {"ok": False, "message": "invalid snapshot payload"}
+            if req_id is not None:
+                resp["id"] = req_id
+            self.write_native_message(resp)
+            return
+
+        snap_id = str(snapshot["id"]).strip()
+        if not SAFE_SNAPSHOT_ID_RE.match(snap_id):
+            resp = {"ok": False, "message": "invalid snapshot id"}
+            if req_id is not None:
+                resp["id"] = req_id
+            self.write_native_message(resp)
+            return
+
+        snap_dir = get_snapshots_dir()
+        try:
+            os.makedirs(snap_dir, exist_ok=True)
+            filename = f"snapshot-{snap_id}.json"
+            dest_path = os.path.join(snap_dir, filename)
+            tmp_fd, tmp_path = tempfile.mkstemp(prefix=".snap.", suffix=".tmp", dir=snap_dir)
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                    json.dump(snapshot, fh, indent=2, ensure_ascii=False)
+                    fh.write("\n")
+                os.chmod(tmp_path, 0o600)
+                os.replace(tmp_path, dest_path)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
+
+            # Prune oldest snapshots beyond ring buffer limit
+            entries = sorted(
+                (
+                    f for f in os.listdir(snap_dir)
+                    if f.startswith("snapshot-") and f.endswith(".json")
+                ),
+                key=lambda name: os.path.getmtime(os.path.join(snap_dir, name)),
+                reverse=True,
+            )
+            for old_name in entries[max_snapshots:]:
+                try:
+                    os.unlink(os.path.join(snap_dir, old_name))
+                except OSError:
+                    pass
+
+            resp = {"ok": True, "id": snap_id, "count": min(len(entries), max_snapshots)}
+        except Exception as exc:
+            resp = {"ok": False, "message": f"failed to save snapshot: {exc}"}
+
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def _handle_list_snapshots(self, msg: dict) -> None:
+        req_id = msg.get("id")
+        snap_dir = get_snapshots_dir()
+        snapshots: list[dict] = []
+        if os.path.isdir(snap_dir):
+            names = sorted(
+                (
+                    f for f in os.listdir(snap_dir)
+                    if f.startswith("snapshot-") and f.endswith(".json")
+                ),
+                key=lambda name: os.path.getmtime(os.path.join(snap_dir, name)),
+                reverse=True,
+            )
+            for name in names[:30]:
+                full_path = os.path.join(snap_dir, name)
+                try:
+                    with open(full_path, "r", encoding="utf-8") as fh:
+                        data = json.load(fh)
+                    if not isinstance(data, dict) or not data.get("id"):
+                        continue
+                    snapshots.append({
+                        "id": str(data["id"]),
+                        "createdAt": data.get("createdAt", 0),
+                        "windowCount": int(data.get("windowCount") or len(data.get("windows") or [])),
+                        "tabCount": int(data.get("tabCount") or 0),
+                        "pinnedCount": int(data.get("pinnedCount") or 0),
+                        "groupCount": int(data.get("groupCount") or 0),
+                    })
+                except (OSError, ValueError, TypeError):
+                    continue
+
+        resp: dict = {"ok": True, "snapshots": snapshots}
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def _handle_load_snapshot(self, msg: dict) -> None:
+        req_id = msg.get("id")
+        snap_id = str(msg.get("snapshotId") or "").strip()
+        if not SAFE_SNAPSHOT_ID_RE.match(snap_id):
+            resp: dict = {"ok": False, "message": "invalid snapshot id"}
+            if req_id is not None:
+                resp["id"] = req_id
+            self.write_native_message(resp)
+            return
+
+        full_path = os.path.join(get_snapshots_dir(), f"snapshot-{snap_id}.json")
+        try:
+            with open(full_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            resp = {"ok": True, "snapshot": data}
+        except OSError:
+            resp = {"ok": False, "message": "snapshot not found"}
+        except ValueError as exc:
+            resp = {"ok": False, "message": f"invalid snapshot JSON: {exc}"}
+
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def _handle_log_group_event(self, msg: dict) -> None:
+        req_id = msg.get("id")
+        domain = str(msg.get("domain") or "").strip().lower()
+        group_title = str(msg.get("groupTitle") or "").strip()
+        if not domain or not group_title:
+            resp: dict = {"ok": False, "message": "domain and groupTitle are required"}
+            if req_id is not None:
+                resp["id"] = req_id
+            self.write_native_message(resp)
+            return
+
+        if domain.startswith("www."):
+            domain = domain[4:]
+        raw_color = str(msg.get("groupColor") or "grey").strip().lower()
+        color = raw_color if raw_color in VALID_TAB_GROUP_COLORS else "grey"
+        entry = {
+            "ts": int(msg.get("ts") or int(time.time() * 1000)),
+            "domain": domain,
+            "title": str(msg.get("title") or "").strip()[:120],
+            "groupTitle": group_title[:40],
+            "groupColor": color,
+        }
+
+        events_path = get_group_events_path()
+        try:
+            os.makedirs(os.path.dirname(events_path), exist_ok=True)
+            lines: list[str] = []
+            if os.path.isfile(events_path):
+                with open(events_path, "r", encoding="utf-8") as fh:
+                    lines = [ln for ln in fh.read().splitlines() if ln.strip()]
+            lines.append(json.dumps(entry, ensure_ascii=False, separators=(",", ":")))
+            if len(lines) > MAX_GROUP_EVENTS:
+                lines = lines[-MAX_GROUP_EVENTS:]
+
+            tmp_fd, tmp_path = tempfile.mkstemp(
+                prefix=".group-events.",
+                suffix=".tmp",
+                dir=os.path.dirname(events_path),
+            )
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(lines) + "\n")
+                os.chmod(tmp_path, 0o600)
+                os.replace(tmp_path, events_path)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
+            resp = {"ok": True, "logged": True}
+        except OSError as exc:
+            resp = {"ok": False, "message": f"failed to log group event: {exc}"}
+
         if req_id is not None:
             resp["id"] = req_id
         self.write_native_message(resp)
@@ -347,10 +900,12 @@ class OmarchromeNativeHost:
                     forwarded["action"] = "tab-move-next"
                     return self._forward_to_chrome(forwarded, req_id)
 
-        if action == "toggle-cheatsheet":
+        if action in ("toggle-palette", "toggle-cheatsheet"):
             forwarded = dict(req)
             args = dict(forwarded.get("args") or {})
-            args["orientation"] = self.resolve_tab_orientation(browser_class)
+            args["theme"] = self.resolve_omarchy_theme()
+            if action == "toggle-cheatsheet":
+                args["orientation"] = self.resolve_tab_orientation(browser_class)
             forwarded["args"] = args
             return self._forward_to_chrome(forwarded, req_id)
 
@@ -468,12 +1023,45 @@ class OmarchromeNativeHost:
                 if not isinstance(msg, dict):
                     continue
 
-                if msg.get("type") == "set-tab-orientation":
+                msg_type = msg.get("type")
+                if msg_type == "set-tab-orientation":
                     self._handle_set_tab_orientation(msg)
                     continue
 
-                if msg.get("type") == "get-tab-orientation":
+                if msg_type == "get-tab-orientation":
                     self._handle_get_tab_orientation(msg)
+                    continue
+
+                if msg_type == "get-theme":
+                    self._handle_get_theme(msg)
+                    continue
+
+                if msg_type == "get-tab-group-rules":
+                    self._handle_get_tab_group_rules(msg)
+                    continue
+
+                if msg_type == "sync-tab-group-rules":
+                    self._handle_sync_tab_group_rules(msg)
+                    continue
+
+                if msg_type == "assign-tab-group-rule":
+                    self._handle_assign_tab_group_rule(msg)
+                    continue
+
+                if msg_type == "save-snapshot":
+                    self._handle_save_snapshot(msg)
+                    continue
+
+                if msg_type == "list-snapshots":
+                    self._handle_list_snapshots(msg)
+                    continue
+
+                if msg_type == "load-snapshot":
+                    self._handle_load_snapshot(msg)
+                    continue
+
+                if msg_type == "log-group-event":
+                    self._handle_log_group_event(msg)
                     continue
 
                 req_id = msg.get("id")

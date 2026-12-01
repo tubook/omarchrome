@@ -29,19 +29,27 @@ jobs:
 
       - name: Validate shell scripts
         run: |
-          bash -n install.sh hyprland/omarchrome-dispatch.sh
-          shellcheck -x install.sh hyprland/omarchrome-dispatch.sh
+          bash -n install.sh hyprland/omarchrome-dispatch.sh cli/omarchrome-cli.sh
+          shellcheck -x install.sh hyprland/omarchrome-dispatch.sh cli/omarchrome-cli.sh
+
+      - name: Validate Python syntax
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile native-host/omarchrome-host.py cli/omarchrome-classify.py
 
       - name: Validate JavaScript syntax
         run: |
           node --check extension/background.js
           node --check extension/content.js
+          node --check extension/palette-page.js
 
       - name: Validate Manifest V3 structure
         run: |
           jq -e '
             .manifest_version == 3 and
             (.version | type == "string" and length > 0) and
+            (.permissions | index("nativeMessaging") != null) and
+            (.permissions | index("sessions") != null) and
+            (.permissions | index("storage") != null) and
             (.commands | keys | length == 4) and
             (.commands | has("smart-close") and has("toggle-palette") and has("tab-prev") and has("tab-next"))
           ' extension/manifest.json >/dev/null
@@ -55,10 +63,11 @@ jobs:
           violations = []
 
           for root, dirs, files in os.walk('.'):
-              if '.git' in dirs:
-                  dirs.remove('.git')
+              for skip in ('.git', '__pycache__'):
+                  if skip in dirs:
+                      dirs.remove(skip)
               for fname in sorted(files):
-                  if fname.endswith(('.png', '.zip')):
+                  if fname.endswith(('.png', '.zip', '.pyc')):
                       continue
                   path = os.path.join(root, fname)
                   with open(path, 'r', encoding='utf-8') as f:
@@ -71,51 +80,13 @@ jobs:
           print("English-only policy verified.")
           PY
 
-      - name: Run dispatcher and installer smoke tests
+      - name: Run Python native host, dispatcher, CLI, and installer tests
         run: |
-          TMPDIR="$(mktemp -d)"
-          trap 'rm -rf "$TMPDIR"' EXIT
-          MOCKBIN="$TMPDIR/bin"
-          mkdir -p "$MOCKBIN"
-          LOG="$TMPDIR/calls.log"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
-          cat > "$MOCKBIN/wtype" <<EOF
-          #!/usr/bin/env bash
-          echo "wtype \$*" >> "$LOG"
-          EOF
-          chmod +x "$MOCKBIN/wtype"
-
-          cat > "$MOCKBIN/hyprctl" <<EOF
-          #!/usr/bin/env bash
-          if [[ "\$1" == "activewindow" ]]; then
-            cat "$TMPDIR/window.json"
-          else
-            echo "hyprctl \$*" >> "$LOG"
-          fi
-          EOF
-          chmod +x "$MOCKBIN/hyprctl"
-
-          export PATH="$MOCKBIN:$PATH"
-          export OMARCHROME_EDGE_WAIT=0.01
-
-          echo '{"class":"google-chrome","title":"GitHub"}' > "$TMPDIR/window.json"
-          ./hyprland/omarchrome-dispatch.sh smart-close
-
-          echo '{"class":"kitty","title":"zsh"}' > "$TMPDIR/window.json"
-          ./hyprland/omarchrome-dispatch.sh smart-close
-
-          echo '{"class":"chromium","title":"Docs [omarchrome:edge-left]"}' > "$TMPDIR/window.json"
-          ./hyprland/omarchrome-dispatch.sh tab-prev
-
-          grep -Fq "wtype -M ctrl -M alt -M shift -k w -m shift -m alt -m ctrl" "$LOG"
-          grep -Fq "hyprctl dispatch killactive" "$LOG"
-          grep -Fq "hyprctl dispatch movefocus l" "$LOG"
-
-          export XDG_CONFIG_HOME="$TMPDIR/config"
-          ./install.sh >/dev/null
-          ./install.sh >/dev/null
-          COUNT="$(grep -Fc "source = ~/.config/hypr/omarchrome/omarchrome.conf" "$XDG_CONFIG_HOME/hypr/hyprland.conf")"
-          test "$COUNT" -eq 1
+      - name: Run Chrome extension tests
+        run: |
+          node --test tests/test_extension.mjs
 
   package:
     name: Package Chrome Extension

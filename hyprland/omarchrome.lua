@@ -1,6 +1,6 @@
--- Omarchrome - Omarchy / Hyprland Lua keybindings (zero-conflict + in-process native dispatch)
--- Installed by install.sh to ~/.config/hypr/omarchrome.lua,
--- and loaded from ~/.config/hypr/hyprland.lua via require("hypr.omarchrome").
+-- Omarchrome - Omarchy / Hyprland Lua keybindings & window rules (zero-conflict)
+-- Installed by install.sh to ~/.config/hypr/omarchrome.lua and loaded via
+-- require("hypr.omarchrome") in ~/.config/hypr/hyprland.lua.
 -- Note: Omarchy already defines Picture-in-Picture window rules in
 -- /usr/share/omarchy/default/hypr/apps/pip.lua, so legacy windowrulev2 rules are omitted here.
 
@@ -48,7 +48,7 @@ local function browser_only(action)
 end
 
 -- ============================================================================
--- Section 1: 1:1 Omarchy native keybindings mapped to browser actions (in-process native dispatch for non-browsers)
+-- Section 1: 1:1 Omarchy native keybinding overrides (in-process native dispatch for non-browsers)
 -- ============================================================================
 
 -- Smart close (Super + W / Super + Q)
@@ -58,7 +58,7 @@ end)
 o.rebind("SUPER + W", "Omarchrome smart close", close_handler)
 o.rebind("SUPER + Q", "Omarchrome smart close", close_handler)
 
--- Adaptive 4-way navigation with Hyprland boundary crossing (Super + Left / Right / Up / Down)
+-- Adaptive 4-way boundary-crossing navigation (Super + Left / Right / Up / Down)
 o.rebind("SUPER + LEFT", "Omarchrome navigate left", browser_or_native("nav-left", function()
   hl.dispatch(hl.dsp.focus({ direction = "l" }))
 end))
@@ -72,7 +72,7 @@ o.rebind("SUPER + DOWN", "Omarchrome navigate down", browser_or_native("nav-down
   hl.dispatch(hl.dsp.focus({ direction = "d" }))
 end))
 
--- Adaptive 4-way tab reordering / window swapping (Super + Shift + Left / Right / Up / Down)
+-- Adaptive 4-way tab reordering / window swap (Super + Shift + Left / Right / Up / Down)
 o.rebind("SUPER + SHIFT + LEFT", "Omarchrome swap left", browser_or_native("swap-left", function()
   hl.dispatch(hl.dsp.window.swap({ direction = "l" }))
 end))
@@ -86,12 +86,12 @@ o.rebind("SUPER + SHIFT + DOWN", "Omarchrome swap down", browser_or_native("swap
   hl.dispatch(hl.dsp.window.swap({ direction = "d" }))
 end))
 
--- Picture-in-Picture / Pop window out (Super + O): toggles PiP if video is present, otherwise falls back to Omarchy pop-out
+-- Video PiP / Pop window out (Super + O): toggles video PiP when available, falls back to Omarchy pop
 o.rebind("SUPER + O", "Omarchrome PiP / pop window", browser_or_native("pop-or-pip", function()
   hl.exec_cmd("omarchy-hyprland-window-pop")
 end))
 
--- Tab groups / window groups (Super + G / Super + Alt + G / Super + Alt + 1..5)
+-- Tab groups / Hyprland window groups (Super + G / Super + Alt + G / Super + Alt + 1..5)
 o.rebind("SUPER + G", "Omarchrome toggle tab group", browser_or_native("group-toggle", function()
   hl.dispatch(hl.dsp.group.toggle())
 end))
@@ -109,7 +109,7 @@ for i = 1, 5 do
   )
 end
 
--- Browser history back/forward and in-group tab cycling (Super + Ctrl + Left/Right, Super + Alt + Tab)
+-- Browser history navigation and in-group tab cycling (Super + Ctrl + Left/Right, Super + Alt + Tab)
 o.rebind("SUPER + CTRL + LEFT", "Omarchrome history back", browser_or_native("history-back", function()
   hl.dispatch(hl.dsp.group.prev())
 end))
@@ -124,7 +124,7 @@ o.rebind("SUPER + ALT + SHIFT + TAB", "Omarchrome previous tab in group", browse
 end))
 
 -- ============================================================================
--- Section 2: Browser-only shortcuts (using free Omarchy keys; preserves Super+Alt+L and Super+Shift+Space)
+-- Section 2: Browser-only shortcuts on free Omarchy keys (preserves Super+Alt+L / Super+Shift+Space)
 -- ============================================================================
 o.bind("SUPER + ALT + P", "Omarchrome command palette", browser_only("toggle-palette"))
 o.bind("SUPER + ALT + T", "Omarchrome new tab", browser_only("tab-new"))
@@ -135,4 +135,16 @@ o.bind("SUPER + ALT + M", "Omarchrome toggle tab mute", browser_only("tab-toggle
 o.bind("SUPER + ALT + D", "Omarchrome duplicate tab", browser_only("tab-duplicate"))
 o.bind("SUPER + ALT + X", "Omarchrome toggle tab pin", browser_only("tab-toggle-pin"))
 o.bind("SUPER + ALT + O", "Omarchrome tear off or merge tab", browser_only("tab-tear-or-merge"))
+o.bind("SUPER + ALT + W", "Omarchrome send tab to other window", browser_only("tab-send-other-window"))
+o.bind("SUPER + ALT + A", "Omarchrome stash tab to Reading Stash", browser_only("stash-active-tab"))
+o.bind("SUPER + ALT + U", "Omarchrome auto-group tabs by type", browser_only("group-auto-organize"))
 o.bind("SUPER + SHIFT + K", "Omarchrome keybindings", browser_only("toggle-cheatsheet"))
+
+-- ============================================================================
+-- Section 3: Centered floating window rule for standalone palette / cheatsheet popup
+-- ============================================================================
+o.window({ title = "^(Omarchrome (Palette|Keybindings))$" }, {
+  float = true,
+  center = true,
+  size = { 680, 540 },
+})
