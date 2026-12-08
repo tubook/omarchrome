@@ -10,6 +10,7 @@ Omarchy theme synchronization from `colors.toml`.
 Pure Python 3 standard library, zero external dependencies.
 """
 
+import base64
 import json
 import os
 import re
@@ -43,6 +44,212 @@ FALLBACK_BROWSER_ORDER = ("google-chrome", "chromium")
 VALID_ORIENTATION_MODES = ("auto", "horizontal", "vertical")
 VALID_TAB_GROUP_COLORS = ("grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange")
 TOML_KV_RE = re.compile(r'^\s*([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"\s*(?:#.*)?$')
+EXT_ID_RE = re.compile(r"^[a-p]{32}$")
+MAX_EXT_ICON_BYTES = 256 * 1024
+EXT_ICON_MIME_BY_SUFFIX = {
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+}
+BROWSER_CONFIG_RELDIRS = (
+    "google-chrome",
+    "google-chrome-beta",
+    "google-chrome-unstable",
+    "chromium",
+    os.path.join("BraveSoftware", "Brave-Browser"),
+    "vivaldi",
+    "microsoft-edge",
+    "thorium",
+)
+
+
+def _version_sort_key(name: str) -> tuple:
+    parts = re.split(r"[^0-9]+", name)
+    nums = tuple(int(p) for p in parts if p)
+    return (nums, name)
+
+
+def _discover_browser_profiles(config_home: str | None = None) -> list[str]:
+    base = config_home or os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    profiles: list[str] = []
+    for rel in BROWSER_CONFIG_RELDIRS:
+        root = os.path.join(base, rel)
+        if not os.path.isdir(root):
+            continue
+        default_dir = os.path.join(root, "Default")
+        if os.path.isdir(default_dir):
+            profiles.append(default_dir)
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.startswith("Profile "):
+                full = os.path.join(root, entry)
+                if os.path.isdir(full):
+                    profiles.append(full)
+    return profiles
+
+
+def _pick_manifest_icon_relpath(manifest: dict) -> str:
+    candidates: list[tuple[int, str]] = []
+    icon_sources = [manifest.get("icons")]
+    for action_key in ("action", "browser_action", "page_action"):
+        action_obj = manifest.get(action_key)
+        if isinstance(action_obj, dict):
+            icon_sources.append(action_obj.get("default_icon"))
+
+    for src in icon_sources:
+        if isinstance(src, str) and src.strip():
+            candidates.append((32, src.strip()))
+            break
+        if isinstance(src, dict):
+            for size_key, relpath in src.items():
+                if not isinstance(relpath, str) or not relpath.strip():
+                    continue
+                try:
+                    size_num = int(str(size_key).strip())
+                except ValueError:
+                    size_num = 0
+                candidates.append((size_num, relpath.strip()))
+            if candidates:
+                break
+
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda item: item[0])
+    for size_num, relpath in candidates:
+        if size_num >= 32:
+            return relpath
+    return candidates[-1][1]
+
+
+def _read_extension_icon_from_dir(ext_dir: str) -> str:
+    manifest_path = os.path.join(ext_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        return ""
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return ""
+    if not isinstance(manifest, dict):
+        return ""
+
+    relpath = _pick_manifest_icon_relpath(manifest).lstrip("/\\")
+    if not relpath:
+        return ""
+
+    root_real = os.path.realpath(ext_dir)
+    icon_real = os.path.realpath(os.path.join(root_real, relpath))
+    if not (icon_real == root_real or icon_real.startswith(root_real + os.sep)):
+        return ""
+    if not os.path.isfile(icon_real):
+        return ""
+
+    suffix = os.path.splitext(icon_real)[1].lower()
+    mime = EXT_ICON_MIME_BY_SUFFIX.get(suffix)
+    if not mime:
+        return ""
+
+    try:
+        if os.path.getsize(icon_real) > MAX_EXT_ICON_BYTES:
+            return ""
+        with open(icon_real, "rb") as fh:
+            raw = fh.read(MAX_EXT_ICON_BYTES + 1)
+    except OSError:
+        return ""
+    if not raw or len(raw) > MAX_EXT_ICON_BYTES:
+        return ""
+
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def resolve_extension_icons(ext_ids: list[str], config_home: str | None = None) -> dict[str, str]:
+    valid_ids: list[str] = []
+    seen: set[str] = set()
+    for raw_id in ext_ids or []:
+        ext_id = str(raw_id or "").strip()
+        if ext_id and ext_id not in seen and EXT_ID_RE.match(ext_id):
+            seen.add(ext_id)
+            valid_ids.append(ext_id)
+    if not valid_ids:
+        return {}
+
+    profiles = _discover_browser_profiles(config_home)
+    if not profiles:
+        return {}
+
+    resolved: dict[str, str] = {}
+    remaining = set(valid_ids)
+
+    # 1. Check standard packed extension directories (<profile>/Extensions/<id>/<version>/)
+    for profile_dir in profiles:
+        if not remaining:
+            break
+        ext_root = os.path.join(profile_dir, "Extensions")
+        if not os.path.isdir(ext_root):
+            continue
+        for ext_id in list(remaining):
+            id_dir = os.path.join(ext_root, ext_id)
+            if not os.path.isdir(id_dir):
+                continue
+            try:
+                versions = [
+                    d for d in os.listdir(id_dir)
+                    if os.path.isdir(os.path.join(id_dir, d))
+                ]
+            except OSError:
+                continue
+            versions.sort(key=_version_sort_key, reverse=True)
+            for ver in versions:
+                data_url = _read_extension_icon_from_dir(os.path.join(id_dir, ver))
+                if data_url:
+                    resolved[ext_id] = data_url
+                    remaining.discard(ext_id)
+                    break
+
+    # 2. Fallback for unpacked / developer extensions recorded in Preferences
+    if remaining:
+        for profile_dir in profiles:
+            if not remaining:
+                break
+            prefs_path = os.path.join(profile_dir, "Preferences")
+            if not os.path.isfile(prefs_path):
+                continue
+            try:
+                with open(prefs_path, "r", encoding="utf-8") as fh:
+                    prefs = json.load(fh)
+            except (OSError, ValueError, TypeError):
+                continue
+            settings = (
+                prefs.get("extensions", {}).get("settings", {})
+                if isinstance(prefs, dict)
+                else {}
+            )
+            if not isinstance(settings, dict):
+                continue
+            for ext_id in list(remaining):
+                entry = settings.get(ext_id)
+                if not isinstance(entry, dict):
+                    continue
+                ext_path = entry.get("path")
+                if not isinstance(ext_path, str) or not ext_path:
+                    continue
+                if not os.path.isabs(ext_path):
+                    ext_path = os.path.join(profile_dir, "Extensions", ext_path)
+                if os.path.isdir(ext_path):
+                    data_url = _read_extension_icon_from_dir(ext_path)
+                    if data_url:
+                        resolved[ext_id] = data_url
+                        remaining.discard(ext_id)
+
+    return resolved
 
 
 def get_socket_path() -> str:
@@ -569,7 +776,8 @@ class OmarchromeNativeHost:
     def _handle_save_snapshot(self, msg: dict) -> None:
         req_id = msg.get("id")
         snapshot = msg.get("snapshot")
-        max_snapshots = max(5, min(100, int(msg.get("maxSnapshots") or 30)))
+        max_snapshots = max(5, min(100, int(msg.get("maxSnapshots") or 10)))
+        max_age_sec = max(3600, int(msg.get("maxAgeSeconds") or (7 * 24 * 3600)))
 
         if not isinstance(snapshot, dict) or not snapshot.get("id"):
             resp: dict = {"ok": False, "message": "invalid snapshot payload"}
@@ -606,12 +814,25 @@ class OmarchromeNativeHost:
                         pass
                 raise
 
-            # Prune oldest snapshots beyond ring buffer limit
+            # Prune snapshots older than max_age_sec (default 7 days) and beyond ring buffer limit
+            cutoff_ts = time.time() - max_age_sec
+            raw_entries = [
+                f for f in os.listdir(snap_dir)
+                if f.startswith("snapshot-") and f.endswith(".json")
+            ]
+            fresh_entries: list[str] = []
+            for name in raw_entries:
+                full = os.path.join(snap_dir, name)
+                try:
+                    if os.path.getmtime(full) < cutoff_ts:
+                        os.unlink(full)
+                        continue
+                except OSError:
+                    continue
+                fresh_entries.append(name)
+
             entries = sorted(
-                (
-                    f for f in os.listdir(snap_dir)
-                    if f.startswith("snapshot-") and f.endswith(".json")
-                ),
+                fresh_entries,
                 key=lambda name: os.path.getmtime(os.path.join(snap_dir, name)),
                 reverse=True,
             )
@@ -632,6 +853,9 @@ class OmarchromeNativeHost:
     def _handle_list_snapshots(self, msg: dict) -> None:
         req_id = msg.get("id")
         snap_dir = get_snapshots_dir()
+        max_snapshots = max(5, min(100, int(msg.get("maxSnapshots") or 10)))
+        max_age_sec = max(3600, int(msg.get("maxAgeSeconds") or (7 * 24 * 3600)))
+        cutoff_ts = time.time() - max_age_sec
         snapshots: list[dict] = []
         if os.path.isdir(snap_dir):
             names = sorted(
@@ -642,9 +866,14 @@ class OmarchromeNativeHost:
                 key=lambda name: os.path.getmtime(os.path.join(snap_dir, name)),
                 reverse=True,
             )
-            for name in names[:30]:
+            for name in names:
                 full_path = os.path.join(snap_dir, name)
                 try:
+                    if os.path.getmtime(full_path) < cutoff_ts:
+                        os.unlink(full_path)
+                        continue
+                    if len(snapshots) >= max_snapshots:
+                        continue
                     with open(full_path, "r", encoding="utf-8") as fh:
                         data = json.load(fh)
                     if not isinstance(data, dict) or not data.get("id"):
@@ -661,6 +890,16 @@ class OmarchromeNativeHost:
                     continue
 
         resp: dict = {"ok": True, "snapshots": snapshots}
+        if req_id is not None:
+            resp["id"] = req_id
+        self.write_native_message(resp)
+
+    def _handle_get_extension_icons(self, msg: dict) -> None:
+        req_id = msg.get("id")
+        raw_ids = msg.get("ids")
+        ext_ids = raw_ids if isinstance(raw_ids, list) else []
+        icons = resolve_extension_icons(ext_ids[:200])
+        resp: dict = {"ok": True, "icons": icons}
         if req_id is not None:
             resp["id"] = req_id
         self.write_native_message(resp)
@@ -953,7 +1192,7 @@ class OmarchromeNativeHost:
             except OSError:
                 pass
 
-    def _serve_unix_socket(self) -> None:
+    def _bind_unix_socket(self) -> socket.socket:
         sock_dir = os.path.dirname(self.sock_path)
         if sock_dir:
             os.makedirs(sock_dir, exist_ok=True)
@@ -965,17 +1204,34 @@ class OmarchromeNativeHost:
                 pass
 
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.server_sock = server
+        server.bind(self.sock_path)
+        os.chmod(self.sock_path, 0o600)
         try:
-            server.bind(self.sock_path)
-            os.chmod(self.sock_path, 0o600)
-            server.listen(16)
-            server.settimeout(0.25)
+            self._bound_sock_ino = os.stat(self.sock_path).st_ino
+        except OSError:
+            self._bound_sock_ino = None
+        server.listen(16)
+        server.settimeout(0.25)
+        self.server_sock = server
+        return server
 
+    def _serve_unix_socket(self) -> None:
+        self._bound_sock_ino: int | None = None
+        server = self._bind_unix_socket()
+        try:
             while not self.stop_event.is_set():
                 try:
                     conn, _ = server.accept()
                 except socket.timeout:
+                    if not os.path.exists(self.sock_path):
+                        try:
+                            server.close()
+                        except OSError:
+                            pass
+                        try:
+                            server = self._bind_unix_socket()
+                        except OSError:
+                            pass
                     continue
                 except OSError:
                     break
@@ -999,9 +1255,12 @@ class OmarchromeNativeHost:
 
         if os.path.exists(self.sock_path):
             try:
-                os.unlink(self.sock_path)
+                cur_ino = os.stat(self.sock_path).st_ino
+                if self._bound_sock_ino is None or cur_ino == self._bound_sock_ino:
+                    os.unlink(self.sock_path)
             except OSError:
                 pass
+        self._bound_sock_ino = None
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -1062,6 +1321,10 @@ class OmarchromeNativeHost:
 
                 if msg_type == "log-group-event":
                     self._handle_log_group_event(msg)
+                    continue
+
+                if msg_type == "get-extension-icons":
+                    self._handle_get_extension_icons(msg)
                     continue
 
                 req_id = msg.get("id")

@@ -384,6 +384,15 @@
         keywords: "stash read later group articles knowledge collect",
       },
       {
+        id: "action:stash-stale-tabs",
+        type: "action",
+        actionId: "stash-stale-tabs",
+        title: "Stash: Move Stale Tabs (4h+) to Reading Stash",
+        subtitle: "Stash unpinned inactive tabs untouched for 4+ hours and close them",
+        category: "Action",
+        keywords: "stash stale old idle inactive read later clean tabs archive",
+      },
+      {
         id: "action:stash-export-markdown",
         type: "action",
         actionId: "stash-export-markdown",
@@ -892,14 +901,31 @@
       shadowRoot = host.shadowRoot || host.attachShadow({ mode: "open" });
 
       // Load palette.css into the Shadow Root so page styles never leak in.
+      // Prefer loading via the background service worker (same-origin) to avoid
+      // cross-origin frame fetch warnings on strict sites (e.g. YouTube Music).
       const cssUrl = chrome.runtime.getURL("palette.css");
+      let cssText = "";
       try {
-        const response = await fetch(cssUrl);
-        const cssText = await response.text();
+        const cssRes = await chrome.runtime.sendMessage({ type: "OMARCHROME_GET_PALETTE_CSS" });
+        if (cssRes && cssRes.ok && typeof cssRes.css === "string" && cssRes.css.length > 0) {
+          cssText = cssRes.css;
+        }
+      } catch {
+        // Fallback below
+      }
+      if (!cssText) {
+        try {
+          const response = await fetch(cssUrl);
+          cssText = await response.text();
+        } catch {
+          cssText = "";
+        }
+      }
+      if (cssText) {
         const styleEl = document.createElement("style");
         styleEl.textContent = cssText;
         shadowRoot.appendChild(styleEl);
-      } catch {
+      } else {
         const linkEl = document.createElement("link");
         linkEl.rel = "stylesheet";
         linkEl.href = cssUrl;
@@ -931,7 +957,7 @@
           <button type="button" class="oc-cat-pill" data-cat="stash">Stash</button>
           <button type="button" class="oc-cat-pill" data-cat="snapshots">Snapshots</button>
           <button type="button" class="oc-cat-pill" data-cat="extensions">Extensions</button>
-          <span class="oc-cat-hint">Tab ⇄</span>
+          <span class="oc-cat-hint">←/→ · Tab</span>
         </div>
         <div class="oc-bridge-banner" hidden>
           <span class="oc-bridge-text">Standalone Mode · Install Hyprland bridge for 35 Super+* shortcuts</span>
@@ -1155,11 +1181,25 @@
   function formatDisplayUrl(rawUrl) {
     try {
       const u = new URL(rawUrl);
+      const host = u.host.replace(/^www\./i, "");
       const path = u.pathname === "/" ? "" : u.pathname;
-      return `${u.hostname}${path}`;
+      return `${host}${path}`;
     } catch {
       return rawUrl;
     }
+  }
+
+  function formatRelativeAge(ts) {
+    const num = Number(ts || 0);
+    if (!num || num <= 0) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - num) / 1000));
+    if (diffSec < 60) return "now";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h`;
+    const diffDay = Math.floor(diffHr / 24);
+    return `${diffDay}d`;
   }
 
   async function loadPaletteItems() {
@@ -1202,22 +1242,33 @@
       if (tab.groupTitle) tags.push(tab.groupTitle);
       if (tab.pinned) tags.push("PIN");
       if (tab.muted) tags.push("MUTE");
+      if (tab.audible && !tab.muted) tags.push("AUDIO");
       if (tab.active) tags.push("ACTIVE");
+
+      const displayUrl = formatDisplayUrl(tab.url);
+      const ageLabel = !tab.active ? formatRelativeAge(tab.lastAccessed) : "";
 
       return {
         id: `tab:${tab.id}`,
         type: "tab",
         tabId: tab.id,
+        url: tab.url || "",
+        favIconUrl: tab.favIconUrl || "",
         windowLabel: tab.windowLabel || "",
         pinned: Boolean(tab.pinned),
         muted: Boolean(tab.muted),
+        audible: Boolean(tab.audible),
+        lastAccessed: Number(tab.lastAccessed || 0),
         active: Boolean(tab.active),
         groupTitle: tab.groupTitle || "",
+        groupId: typeof tab.groupId === "number" ? tab.groupId : -1,
+        groupColor: tab.groupColor || "",
+        groupCollapsed: Boolean(tab.groupCollapsed),
         title: tab.title,
-        subtitle: formatDisplayUrl(tab.url),
+        subtitle: ageLabel ? `${ageLabel} · ${displayUrl}` : displayUrl,
         category: "Tab",
         tags,
-        keywords: `${tab.url} ${tab.groupTitle || ""} ${tab.windowLabel || ""}`,
+        keywords: `${tab.url} ${tab.groupTitle || ""} ${tab.windowLabel || ""} ${tab.audible && !tab.muted ? "audio playing sound" : ""}`,
       };
     });
 
@@ -1246,15 +1297,18 @@
 
     const snapshotItems = snapshots.map((snap) => {
       const timeStr = snap.createdAt ? new Date(snap.createdAt).toLocaleString() : snap.id;
+      const winLabel = snap.windowLabel || `${snap.windowCount}W`;
+      const titlePrefix = snap.windowLabel ? `Restore ${snap.windowLabel}` : "Restore Snapshot";
+      const stats = `${snap.tabCount} tab(s) · ${snap.pinnedCount} pinned · ${snap.groupCount} group(s)`;
       return {
         id: `snapshot:${snap.id}`,
         type: "snapshot",
         snapshotId: snap.id,
-        title: `Restore Snapshot (${timeStr})`,
-        subtitle: `${snap.windowCount} window(s) · ${snap.tabCount} tab(s) · ${snap.pinnedCount} pinned · ${snap.groupCount} group(s)`,
+        title: `${titlePrefix} (${timeStr})`,
+        subtitle: snap.windowTitle ? `${snap.windowTitle} · ${stats}` : `${snap.windowCount} window(s) · ${stats}`,
         category: "Snapshot",
-        tags: [`${snap.windowCount}W`, `${snap.tabCount}T`],
-        keywords: `snapshot restore crash backup recovery ${timeStr}`,
+        tags: [winLabel, `${snap.tabCount}T`],
+        keywords: `snapshot restore crash backup recovery ${winLabel} ${snap.windowTitle || ""} ${timeStr}`,
       };
     });
 
@@ -1275,6 +1329,7 @@
       extensionId: ext.id,
       enabled: Boolean(ext.enabled),
       optionsUrl: ext.optionsUrl || "",
+      iconDataUrl: ext.iconDataUrl || "",
       title: ext.name,
       subtitle: ext.description || `v${ext.version}`,
       category: "Extension",
@@ -1345,16 +1400,23 @@
     }
   }
 
-  function setActiveCategory(catId) {
-    const nextCat = catId || "all";
-    if (nextCat === activeCategory && filteredItems.length) return;
-    activeCategory = nextCat;
+  function syncCategoryPills() {
     if (catBarEl && typeof catBarEl.querySelectorAll === "function") {
       const pills = catBarEl.querySelectorAll(".oc-cat-pill");
       for (const pill of pills) {
         pill.classList.toggle("is-active", pill.dataset && pill.dataset.cat === activeCategory);
       }
     }
+  }
+
+  function setActiveCategory(catId) {
+    const nextCat = catId || "all";
+    if (nextCat === activeCategory && filteredItems.length) {
+      syncCategoryPills();
+      return;
+    }
+    activeCategory = nextCat;
+    syncCategoryPills();
     selectedIndex = 0;
     if (listEl) listEl.scrollTop = 0;
     applyFilter(inputEl ? inputEl.value : "");
@@ -1390,6 +1452,7 @@
         ? categoryBuckets[effectiveCat]
         : allItems.filter((item) => matchesCategory(item, effectiveCat));
     const trimmed = raw.toLowerCase();
+
     if (!trimmed) {
       filteredItems = pool.slice(0, MAX_RENDERED_ITEMS);
     } else {
@@ -1410,6 +1473,224 @@
     }
 
     renderList();
+  }
+
+  const SEMANTIC_ICON_PATHS = {
+    globe: "M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 0 0 0-11.6z M8 2.2c1.6 1.5 2.5 3.6 2.5 5.8S9.6 12.3 8 13.8C6.4 12.3 5.5 10.2 5.5 8S6.4 3.7 8 2.2z M2.4 8h11.2",
+    bookmark: "M4 2.5h8v11l-4-2.7-4 2.7z",
+    clock: "M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 0 0 0-11.6z M8 4.8v3.4l2.3 1.4",
+    inbox: "M2.5 9.5h3l1.2 1.8h2.6l1.2-1.8h3v3.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z M8 2.5v5.2 M5.8 5.6L8 7.8l2.2-2.2",
+    layers: "M8 2.2L2.2 5.4 8 8.6l5.8-3.2z M2.2 8.2L8 11.4l5.8-3.2 M2.2 10.8L8 14l5.8-3.2",
+    "workspace-move": "M2.5 4.2h4.2l1.3 1.5h5.5v7.3h-11z M5.8 9.5h4.4 M8.5 7.7l1.8 1.8-1.8 1.8",
+    collapse: "M5 3.2L8 6.2l3-3 M5 12.8L8 9.8l3 3 M2.5 8h11",
+    plus: "M8 3v10 M3 8h10",
+    undo: "M4.8 6.2H2.4V3.8 M2.7 6.2a5.2 5.2 0 1 1 1.1 5.6",
+    copy: "M5.8 5.8h7.4v7.4H5.8z M10.2 5.8V3.2H2.8v7.4h3",
+    reload: "M13 4.2v2.8h-2.8 M12.8 7a5.2 5.2 0 1 0 .2 3.2",
+    pin: "M5.2 2.8h5.6 M6 2.8v3.6L4.2 9h7.6L10 6.4V2.8 M8 9v4.5",
+    mute: "M2.5 6.2h2.4l3.1-2.7v9L4.9 9.8H2.5z M10.6 6.2l3.1 3.6 M13.7 6.2l-3.1 3.6",
+    swap: "M3 5.5h9.5 M10 3l2.5 2.5L10 8 M13 10.5H3.5 M6 8l-2.5 2.5L6 13",
+    "arrow-left": "M12.8 8H3.5 M7 4.2L3.2 8 7 11.8",
+    "arrow-right": "M3.2 8h9.3 M9 4.2L12.8 8 9 11.8",
+    "tear-off": "M9.5 2.8h3.7v3.7 M13 3L7.8 8.2 M12.5 9.2v3.3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.3",
+    merge: "M3 3l4.8 4.8 M7.8 4.2v3.6H4.2 M12.5 9.2v3.3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-3.3 M9.2 3.5h2.3a1 1 0 0 1 1 1v2.3",
+    "close-others": "M3 3.5h10v9H3z M6.2 6.2l3.6 3.6 M9.8 6.2l-3.6 3.6",
+    dedupe: "M2.5 3.5h11L9.4 8.3v4.2l-2.8-1.4V8.3z",
+    sort: "M2.8 4.2h10.4 M2.8 8h7.2 M2.8 11.8h4.2",
+    sleep: "M12.6 9.8a5.4 5.4 0 0 1-6.4-6.4 5.6 5.6 0 1 0 6.4 6.4z",
+    "folder-group": "M2.5 4.2h4.2l1.3 1.5h5.5v7.3h-11z",
+    ungroup: "M2.5 3h4.5v4.5H2.5z M9 8.5h4.5V13H9z M9.5 3.5l3 3 M12.5 3.5l-3 3",
+    focus: "M8 2.2v2.2 M8 11.6v2.2 M2.2 8h2.2 M11.6 8h2.2 M8 4.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7z",
+    sync: "M12.8 5.2A5.2 5.2 0 0 0 3.8 4.8 M3.2 2.6v2.6h2.6 M3.2 10.8a5.2 5.2 0 0 0 9 .4 M12.8 13.4v-2.6h-2.6",
+    spark: "M8 2.2l1.4 3.8 3.8 1.4-3.8 1.4L8 12.6l-1.4-3.8-3.8-1.4 3.8-1.4z",
+    link: "M6.5 9.5l3-3 M5.2 7.2L3.6 8.8a2.3 2.3 0 0 0 3.2 3.2l1.6-1.6 M10.8 8.8l1.6-1.6a2.3 2.3 0 0 0-3.2-3.2L7.6 5.6",
+    markdown: "M4 2.5h5.2l2.8 2.8v8.2H4z M9.2 2.5v2.8H12 M6.2 8.8h3.6 M6.2 11h2.4",
+    save: "M3 2.8h8.2l1.8 1.8v8.6H3z M5.2 2.8v3.4h5.2V2.8 M5.5 9.2h5v4h-5z",
+    snapshot: "M2.5 5.2h2.4l1-1.7h4.2l1 1.7h2.4v7.6h-11z M8 7a2.2 2.2 0 1 1 0 4.4A2.2 2.2 0 0 1 8 7z",
+    pip: "M2.5 3.5h11v9h-11z M8.2 7.8h4v3.4h-4z",
+    "layout-vertical": "M2.5 3.2h11v9.6h-11z M6 3.2v9.6",
+    "layout-horizontal": "M2.5 3.2h11v9.6h-11z M2.5 6.4h11",
+    "layout-auto": "M2.5 3.2h11v9.6h-11z M6 3.2v9.6 M6 7.8h7.5",
+    keyboard: "M2.2 4.5h11.6v7H2.2z M4.5 7h1 M7.5 7h1 M10.5 7h1 M5 9.5h6",
+    terminal: "M2.5 3.5h11v9h-11z M4.8 6.5L7 8.2 4.8 9.9 M8.2 9.9h3",
+    puzzle: "M3.5 5.2h3a1.5 1.5 0 1 1 3 0h3v3a1.5 1.5 0 1 1 0 3v2.3h-9V5.2z",
+    sliders: "M3 4.5h10 M3 8h10 M3 11.5h10 M6 3.2v2.6 M10.5 6.7v2.6 M5.2 10.2v2.6",
+  };
+
+  const ACTION_ICON_MAP = {
+    "workspace-collapse-all": "collapse",
+    "tab-new": "plus",
+    "tab-reopen": "undo",
+    "tab-duplicate": "copy",
+    "tab-reload": "reload",
+    "tab-toggle-pin": "pin",
+    "tab-toggle-mute": "mute",
+    "media-mute-all-audible": "mute",
+    "tab-mru": "swap",
+    "tab-move-prev": "arrow-left",
+    "tab-move-next": "arrow-right",
+    "tab-tear-off": "tear-off",
+    "tab-send-other-window": "tear-off",
+    "tab-merge-main": "merge",
+    "tab-close-others": "close-others",
+    "tab-deduplicate": "dedupe",
+    "tab-sort-by-domain": "sort",
+    "tab-discard-inactive": "sleep",
+    "tab-toggle-auto-sleep": "sleep",
+    "tab-group-by-domain": "folder-group",
+    "group-toggle": "layers",
+    "group-auto-organize": "folder-group",
+    "group-toggle-auto": "spark",
+    "group-sync-rules": "sync",
+    "group-learn-rules": "spark",
+    "group-ungroup-all": "ungroup",
+    "group-ungroup-or-tearoff": "ungroup",
+    "group-toggle-focus": "focus",
+    "group-assign-site": "folder-group",
+    "history-back": "arrow-left",
+    "history-forward": "arrow-right",
+    "url-copy-clean": "link",
+    "url-copy-markdown": "markdown",
+    "tab-export-markdown": "markdown",
+    "stash-export-markdown": "markdown",
+    "session-save-window": "save",
+    "session-save-group": "save",
+    "snapshot-capture-now": "snapshot",
+    "stash-active-tab": "inbox",
+    "stash-active-group": "inbox",
+    "stash-stale-tabs": "inbox",
+    "media-toggle-pip": "pip",
+    "layout-tabs-vertical": "layout-vertical",
+    "layout-tabs-horizontal": "layout-horizontal",
+    "layout-tabs-auto": "layout-auto",
+    "toggle-cheatsheet": "keyboard",
+    "copy-bridge-install": "terminal",
+    "ext-save-profile": "sliders",
+  };
+
+  function resolveActionIconName(actionId) {
+    if (!actionId) return "terminal";
+    if (ACTION_ICON_MAP[actionId]) return ACTION_ICON_MAP[actionId];
+    if (actionId.startsWith("workspace-switch-")) return "layers";
+    if (actionId.startsWith("workspace-move-")) return "workspace-move";
+    return "terminal";
+  }
+
+  function resolveFallbackIconName(item) {
+    switch (item.type) {
+      case "tab":
+        return "globe";
+      case "bookmark":
+        return "bookmark";
+      case "history":
+        return "clock";
+      case "stash":
+        return "inbox";
+      case "session":
+        return "layers";
+      case "snapshot":
+        return "snapshot";
+      case "extension":
+        return "puzzle";
+      case "ext-profile":
+        return "sliders";
+      case "action":
+        return resolveActionIconName(item.actionId);
+      default:
+        return "globe";
+    }
+  }
+
+  function buildFaviconUrl(pageUrl, size = 32) {
+    if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return "";
+    if (
+      typeof chrome === "undefined" ||
+      !chrome.runtime ||
+      typeof chrome.runtime.getURL !== "function"
+    ) {
+      return "";
+    }
+    try {
+      const url = new URL(chrome.runtime.getURL("_favicon/"));
+      url.searchParams.set("pageUrl", pageUrl);
+      url.searchParams.set("size", String(size));
+      return url.toString();
+    } catch {
+      return "";
+    }
+  }
+
+  function createSemanticSvgIcon(iconName) {
+    const resolvedName = SEMANTIC_ICON_PATHS[iconName] ? iconName : "globe";
+    if (typeof document.createElementNS !== "function") {
+      const span = document.createElement("span");
+      span.className = "oc-item-favicon-fallback";
+      span.setAttribute("data-icon", resolvedName);
+      span.setAttribute("aria-hidden", "true");
+      span.textContent = "◎";
+      return span;
+    }
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "oc-item-favicon-fallback");
+    svg.setAttribute("data-icon", resolvedName);
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.35");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+
+    const path = document.createElementNS(svgNS, "path");
+    path.setAttribute("d", SEMANTIC_ICON_PATHS[resolvedName]);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  const FAVICON_ITEM_TYPES = new Set(["tab", "bookmark", "history", "stash"]);
+
+  function createItemIconElement(item) {
+    const wrap = document.createElement("span");
+    wrap.className = "oc-item-icon";
+    wrap.setAttribute("aria-hidden", "true");
+
+    const fallbackName = resolveFallbackIconName(item);
+    let src = "";
+    if (FAVICON_ITEM_TYPES.has(item.type)) {
+      src = buildFaviconUrl(item.url);
+    } else if (
+      item.type === "extension" &&
+      typeof item.iconDataUrl === "string" &&
+      item.iconDataUrl.startsWith("data:image/")
+    ) {
+      src = item.iconDataUrl;
+    }
+    if (!src) {
+      wrap.appendChild(createSemanticSvgIcon(fallbackName));
+      return wrap;
+    }
+
+    const img = document.createElement("img");
+    img.className = "oc-item-favicon";
+    img.src = src;
+    img.alt = "";
+    img.width = 16;
+    img.height = 16;
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.addEventListener(
+      "error",
+      () => {
+        wrap.textContent = "";
+        wrap.appendChild(createSemanticSvgIcon(fallbackName));
+      },
+      { once: true }
+    );
+    wrap.appendChild(img);
+    return wrap;
   }
 
   function renderList() {
@@ -1459,7 +1740,14 @@
       if (item.tags && item.tags.length) {
         for (const tag of item.tags) {
           const tagEl = document.createElement("span");
-          tagEl.className = "oc-tag";
+          if (item.type === "tab" && item.groupTitle && tag === item.groupTitle) {
+            tagEl.className = "oc-tag oc-tag-group";
+            tagEl.setAttribute("data-group-color", item.groupColor || "grey");
+          } else if (tag === "AUDIO") {
+            tagEl.className = "oc-tag oc-tag-audio";
+          } else {
+            tagEl.className = "oc-tag";
+          }
           tagEl.textContent = tag;
           meta.appendChild(tagEl);
         }
@@ -1470,6 +1758,7 @@
       badgeEl.textContent = item.category;
       meta.appendChild(badgeEl);
 
+      row.appendChild(createItemIconElement(item));
       row.appendChild(main);
       row.appendChild(meta);
 
@@ -1644,7 +1933,7 @@
     const total = filteredItems.length;
     selectedIndex = ((nextIndex % total) + total) % total;
 
-    const rows = listEl.children;
+    const rows = listEl.querySelectorAll(".oc-item");
     for (let i = 0; i < rows.length; i += 1) {
       const isSelected = i === selectedIndex;
       rows[i].classList.toggle("is-selected", isSelected);
@@ -1800,6 +2089,23 @@
       const next = PALETTE_CATEGORIES[(idx + step + PALETTE_CATEGORIES.length) % PALETTE_CATEGORIES.length];
       setActiveCategory(next.id);
       return;
+    }
+
+    if (
+      (key === "ArrowLeft" || key === "ArrowRight") &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      const hasQuery = Boolean(inputEl && inputEl.value);
+      if (!hasQuery || event.altKey) {
+        event.preventDefault();
+        const idx = PALETTE_CATEGORIES.findIndex((c) => c.id === activeCategory);
+        const step = key === "ArrowLeft" ? -1 : 1;
+        const next = PALETTE_CATEGORIES[(idx + step + PALETTE_CATEGORIES.length) % PALETTE_CATEGORIES.length];
+        setActiveCategory(next.id);
+        return;
+      }
     }
 
     if (key === "ArrowDown" || (event.ctrlKey && !event.altKey && !event.metaKey && lowerKey === "j")) {
@@ -2029,6 +2335,8 @@
     closeCheatsheet();
     exitSessionPrompt();
     isOpen = true;
+    activeCategory = "all";
+    syncCategoryPills();
     selectedIndex = 0;
     inputEl.value = "";
     backdropEl.hidden = false;
