@@ -672,5 +672,58 @@ class TestDiskRingSnapshots(unittest.TestCase):
                 proc.wait(timeout=5)
 
 
+class TestExtensionIconResolver(unittest.TestCase):
+    def test_packed_unpacked_and_traversal_rejection(self) -> None:
+        host_mod = load_host_module()
+        packed_id = "a" * 32
+        unpacked_id = "b" * 32
+        traversal_id = "c" * 32
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = os.path.join(tmpdir, "config")
+            profile = os.path.join(cfg, "google-chrome", "Default")
+
+            # 1. Packed extension with 16px and 48px icons -> prefers 48px (>= 32)
+            packed_ver = os.path.join(profile, "Extensions", packed_id, "1.2.0_0")
+            os.makedirs(os.path.join(packed_ver, "icons"), exist_ok=True)
+            with open(os.path.join(packed_ver, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump({"icons": {"16": "icons/16.png", "48": "icons/48.png"}}, fh)
+            with open(os.path.join(packed_ver, "icons", "16.png"), "wb") as fh:
+                fh.write(b"\x89PNGsmall")
+            with open(os.path.join(packed_ver, "icons", "48.png"), "wb") as fh:
+                fh.write(png_bytes)
+
+            # 2. Unpacked extension referenced in Preferences
+            unpacked_dir = os.path.join(tmpdir, "my-unpacked-ext")
+            os.makedirs(unpacked_dir, exist_ok=True)
+            with open(os.path.join(unpacked_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump({"action": {"default_icon": "logo.svg"}}, fh)
+            with open(os.path.join(unpacked_dir, "logo.svg"), "wb") as fh:
+                fh.write(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+            with open(os.path.join(profile, "Preferences"), "w", encoding="utf-8") as fh:
+                json.dump(
+                    {"extensions": {"settings": {unpacked_id: {"path": unpacked_dir}}}},
+                    fh,
+                )
+
+            # 3. Malicious traversal icon path in manifest -> must be ignored
+            trav_ver = os.path.join(profile, "Extensions", traversal_id, "1.0.0_0")
+            os.makedirs(trav_ver, exist_ok=True)
+            with open(os.path.join(trav_ver, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump({"icons": {"48": "../../../../etc/passwd"}}, fh)
+
+            icons = host_mod.resolve_extension_icons(
+                [packed_id, unpacked_id, traversal_id, "../bad"],
+                config_home=cfg,
+            )
+            self.assertIn(packed_id, icons)
+            self.assertTrue(icons[packed_id].startswith("data:image/png;base64,"))
+            self.assertIn(unpacked_id, icons)
+            self.assertTrue(icons[unpacked_id].startswith("data:image/svg+xml;base64,"))
+            self.assertNotIn(traversal_id, icons)
+            self.assertNotIn("../bad", icons)
+
+
 if __name__ == "__main__":
     unittest.main()

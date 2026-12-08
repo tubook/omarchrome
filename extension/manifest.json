@@ -20,7 +20,8 @@
     "sessions",
     "storage",
     "alarms",
-    "management"
+    "management",
+    "favicon"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -42,10 +43,14 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "palette.css"
+        "palette.css",
+        "_favicon/*"
       ],
       "matches": [
         "<all_urls>"
+      ],
+      "extension_ids": [
+        "*"
       ]
     }
   ],

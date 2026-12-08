@@ -24,7 +24,9 @@ const ACTION_FRECENCY_STORAGE_KEY = "omarchrome_action_frecency";
 const OTHER_GROUP_TITLE = "Other";
 const AUTO_GROUP_DEBOUNCE_MS = 250;
 const AUTO_SNAPSHOT_DEBOUNCE_MS = 15000;
-const MAX_AUTO_SNAPSHOTS = 30;
+const MAX_AUTO_SNAPSHOTS = 10;
+const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_SNAPSHOT_AGE_SEC = 7 * 24 * 60 * 60;
 const PINNED_CLOSE_CONFIRM_MS = 2000;
 const STALE_TAB_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 const ALARM_AUTO_SNAPSHOT = "omarchrome-auto-snapshot";
@@ -204,6 +206,7 @@ let lastPinnedCloseAttempt = { tabId: null, ts: 0 };
 let autoSnapshotTimer = null;
 const tabLastAccessedMap = new Map();
 const detachedTabIds = new Set();
+const openerChildTabIds = new Set();
 const dissolvingTabIds = new Set();
 const programmaticGroupingTabIds = new Set();
 const autoManagedGroups = new Map();
@@ -994,9 +997,12 @@ async function applyFocusModeForTab(windowId, tabId) {
       chrome.tabGroups.query({ windowId }),
     ]);
     if (!tab || !groups.length) return;
-    if (tab.groupId === undefined || tab.groupId === TAB_GROUP_ID_NONE) return;
+    const activeGroupId =
+      tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE
+        ? tab.groupId
+        : TAB_GROUP_ID_NONE;
     for (const group of groups) {
-      const shouldCollapse = group.id !== tab.groupId;
+      const shouldCollapse = group.id !== activeGroupId;
       if (Boolean(group.collapsed) !== shouldCollapse) {
         try {
           await chrome.tabGroups.update(group.id, { collapsed: shouldCollapse });
@@ -1275,7 +1281,10 @@ async function reconcileAutoGroups(windowId, options = {}) {
 
     if (clearDetached) {
       for (const tab of tabs) {
-        if (tab.id !== undefined) detachedTabIds.delete(tab.id);
+        if (tab.id !== undefined) {
+          detachedTabIds.delete(tab.id);
+          openerChildTabIds.delete(tab.id);
+        }
       }
     }
 
@@ -1298,6 +1307,7 @@ async function reconcileAutoGroups(windowId, options = {}) {
       const isUngrouped = tab.groupId === undefined || tab.groupId === TAB_GROUP_ID_NONE;
       if (!isUngrouped && !inOther) continue;
       if (detachedTabIds.has(tab.id)) continue;
+      if (!force && (tab.openerTabId !== undefined || openerChildTabIds.has(tab.id))) continue;
 
       const info = classifyTabUrl(tab.url, customRules);
       if (!info) continue;
@@ -1351,6 +1361,7 @@ async function reconcileAutoGroups(windowId, options = {}) {
       if (promotedTabIds.has(tab.id)) continue;
       if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE) continue;
       if (detachedTabIds.has(tab.id)) continue;
+      if (!force && (tab.openerTabId !== undefined || openerChildTabIds.has(tab.id))) continue;
       if (!classifyTabUrl(tab.url, customRules)) continue;
       remainingForOther.push(tab.id);
     }
@@ -1617,13 +1628,22 @@ setupPeriodicAlarms();
 // v3: Crash-Proof Auto Ring Snapshots (Dual-Write: chrome.storage.local + Disk)
 // -----------------------------------------------------------------------------
 
+function pruneAutoSnapshots(snapshots, now = Date.now()) {
+  if (!Array.isArray(snapshots)) return [];
+  const cutoff = now - MAX_SNAPSHOT_AGE_MS;
+  return snapshots
+    .filter((s) => s && typeof s === "object" && (!s.createdAt || Number(s.createdAt) >= cutoff))
+    .slice(0, MAX_AUTO_SNAPSHOTS);
+}
+
 async function getStoredAutoSnapshots() {
   if (!chrome.storage || !chrome.storage.local) return [];
   try {
     const stored = await chrome.storage.local.get(AUTO_SNAPSHOTS_STORAGE_KEY);
-    return Array.isArray(stored?.[AUTO_SNAPSHOTS_STORAGE_KEY])
+    const raw = Array.isArray(stored?.[AUTO_SNAPSHOTS_STORAGE_KEY])
       ? stored[AUTO_SNAPSHOTS_STORAGE_KEY]
       : [];
+    return pruneAutoSnapshots(raw);
   } catch {
     return [];
   }
@@ -1682,18 +1702,23 @@ async function captureAutoSnapshot(options = {}) {
     });
   }
 
-  const windowsData = [];
-  let totalTabs = 0;
-  let totalPinned = 0;
-  let totalGroups = 0;
+  const existing = await getStoredAutoSnapshots();
+  const now = Date.now();
+  const newSnapshots = [];
+  let guardTriggered = false;
+  let totalTabsCaptured = 0;
 
+  let winIdx = 0;
   for (const win of windows) {
     const rawTabs = (win.tabs || [])
       .filter((t) => t.url && !t.url.startsWith("chrome-extension://"))
       .sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
     if (!rawTabs.length) continue;
 
+    winIdx += 1;
+    const windowLabel = `W${winIdx}`;
     const localGroups = new Map();
+    let winPinned = 0;
     const snapTabs = rawTabs.map((t) => {
       let groupKey = "";
       if (t.groupId !== undefined && t.groupId !== TAB_GROUP_ID_NONE && groupById.has(t.groupId)) {
@@ -1708,8 +1733,7 @@ async function captureAutoSnapshot(options = {}) {
           });
         }
       }
-      if (t.pinned) totalPinned += 1;
-      totalTabs += 1;
+      if (t.pinned) winPinned += 1;
       return {
         title: t.title || t.url,
         url: t.url,
@@ -1719,24 +1743,56 @@ async function captureAutoSnapshot(options = {}) {
       };
     });
 
-    totalGroups += localGroups.size;
-    windowsData.push({
-      groups: Array.from(localGroups.values()),
-      tabs: snapTabs,
-    });
+    const singleWindowData = [
+      {
+        groups: Array.from(localGroups.values()),
+        tabs: snapTabs,
+      },
+    ];
+    const signature = buildSnapshotSignature(singleWindowData);
+    const latestForWindow =
+      existing.find(
+        (s) =>
+          (s.windowId !== undefined && s.windowId === win.id) ||
+          (s.windowId === undefined && s.windowLabel === windowLabel)
+      ) || null;
+
+    if (!force && latestForWindow) {
+      if (snapTabs.length <= 2 && (latestForWindow.tabCount || 0) >= 6) {
+        guardTriggered = true;
+        continue;
+      }
+      if (latestForWindow.signature === signature) {
+        continue;
+      }
+    }
+
+    const activeWinTab = rawTabs.find((t) => t.active) || rawTabs[0];
+    const windowTitle = String(activeWinTab.title || activeWinTab.url || `Window ${winIdx}`).slice(0, 60);
+    const snapId = `${now}-w${winIdx}-${Math.random().toString(36).slice(2, 6)}`;
+    const snapshot = {
+      id: snapId,
+      createdAt: now,
+      windowId: win.id,
+      windowLabel,
+      windowTitle,
+      windowCount: 1,
+      tabCount: snapTabs.length,
+      pinnedCount: winPinned,
+      groupCount: localGroups.size,
+      signature,
+      windows: singleWindowData,
+    };
+    newSnapshots.push(snapshot);
+    totalTabsCaptured += snapTabs.length;
   }
 
-  if (!windowsData.length || totalTabs === 0) {
+  if (winIdx === 0) {
     return { ok: false, skipped: true, message: "No open browser tabs to snapshot" };
   }
 
-  const existing = await getStoredAutoSnapshots();
-  const latest = existing[0] || null;
-  const signature = buildSnapshotSignature(windowsData);
-
-  if (!force && latest) {
-    // Post-crash anti-overwrite guard: skip tiny stub window if previous snapshot was rich
-    if (totalTabs <= 2 && (latest.tabCount || 0) >= 6) {
+  if (!newSnapshots.length) {
+    if (guardTriggered) {
       return {
         ok: true,
         skipped: true,
@@ -1744,25 +1800,10 @@ async function captureAutoSnapshot(options = {}) {
         message: "Skipped stub snapshot to protect pre-crash session",
       };
     }
-    if (latest.signature === signature) {
-      return { ok: true, skipped: true, message: "Snapshot unchanged" };
-    }
+    return { ok: true, skipped: true, message: "Snapshots unchanged" };
   }
 
-  const now = Date.now();
-  const snapId = `${now}-${Math.random().toString(36).slice(2, 6)}`;
-  const snapshot = {
-    id: snapId,
-    createdAt: now,
-    windowCount: windowsData.length,
-    tabCount: totalTabs,
-    pinnedCount: totalPinned,
-    groupCount: totalGroups,
-    signature,
-    windows: windowsData,
-  };
-
-  const updated = [snapshot, ...existing].slice(0, MAX_AUTO_SNAPSHOTS);
+  const updated = pruneAutoSnapshots([...newSnapshots, ...existing], now);
   if (chrome.storage && chrome.storage.local) {
     try {
       await chrome.storage.local.set({ [AUTO_SNAPSHOTS_STORAGE_KEY]: updated });
@@ -1771,15 +1812,24 @@ async function captureAutoSnapshot(options = {}) {
     }
   }
 
-  // Dual-write mirror to local disk via Native Messaging host
-  sendNativeHostQuery({ type: "save-snapshot", snapshot, maxSnapshots: MAX_AUTO_SNAPSHOTS }, 1500).catch(
-    () => {}
-  );
+  // Dual-write mirror each window snapshot to local disk via Native Messaging host
+  for (const snapshot of newSnapshots) {
+    sendNativeHostQuery(
+      {
+        type: "save-snapshot",
+        snapshot,
+        maxSnapshots: MAX_AUTO_SNAPSHOTS,
+        maxAgeSeconds: MAX_SNAPSHOT_AGE_SEC,
+      },
+      1500
+    ).catch(() => {});
+  }
 
   return {
     ok: true,
-    snapshot,
-    message: `Saved snapshot (${windowsData.length} window(s), ${totalTabs} tab(s), ${totalPinned} pinned)`,
+    snapshot: newSnapshots[0],
+    snapshots: newSnapshots,
+    message: `Saved ${newSnapshots.length} window snapshot(s) (${totalTabsCaptured} tab(s) total)`,
   };
 }
 
@@ -1960,6 +2010,30 @@ async function stashActiveGroup() {
   return stashTabsList(groupTabs);
 }
 
+const DEFAULT_STALE_STASH_IDLE_MS = 4 * 60 * 60 * 1000;
+
+async function stashStaleTabs(maxIdleMs = DEFAULT_STALE_STASH_IDLE_MS) {
+  const thresholdMs =
+    typeof maxIdleMs === "number" && maxIdleMs > 0 ? maxIdleMs : DEFAULT_STALE_STASH_IDLE_MS;
+  const tabs = await queryFocusedWindowTabs();
+  if (!tabs.length) return { ok: false, message: "No tabs found" };
+
+  const cutoff = Date.now() - thresholdMs;
+  const stale = tabs.filter((tab) => {
+    if (!tab || tab.id === undefined || tab.pinned || tab.active || tab.audible) return false;
+    if (!tab.url || !/^https?:\/\//i.test(tab.url)) return false;
+    const accessed = tab.lastAccessed || tabLastAccessedMap.get(tab.id) || 0;
+    return accessed > 0 && accessed <= cutoff;
+  });
+
+  if (!stale.length) {
+    const hours = Math.max(1, Math.round(thresholdMs / (60 * 60 * 1000)));
+    return { ok: true, stashed: 0, message: `No stale tabs (idle ${hours}h+) to stash` };
+  }
+
+  return stashTabsList(stale);
+}
+
 async function openStashItem(stashId) {
   const stash = await getReadingStash();
   const idx = stash.findIndex((i) => i.id === stashId);
@@ -2081,22 +2155,111 @@ async function sendTabToOtherWindow() {
 // v3: Extension Manager & Extension Profiles (chrome.management)
 // -----------------------------------------------------------------------------
 
+const extensionIconDataCache = new Map();
+const extensionIconByIdCache = new Map();
+
+function pickExtensionIconUrl(icons) {
+  if (!Array.isArray(icons) || !icons.length) return "";
+  const valid = icons
+    .filter((i) => i && typeof i.url === "string" && i.url.length > 0)
+    .sort((a, b) => (a.size || 0) - (b.size || 0));
+  if (!valid.length) return "";
+  const preferred = valid.find((i) => (i.size || 0) >= 32);
+  return (preferred || valid[valid.length - 1]).url;
+}
+
+async function resolveExtensionIconsFromHost(extIds) {
+  const missing = extIds.filter((id) => id && !extensionIconByIdCache.has(id));
+  if (!missing.length) return;
+  try {
+    const resp = await sendNativeHostQuery({ type: "get-extension-icons", ids: missing }, 250);
+    if (resp && resp.ok && resp.icons && typeof resp.icons === "object") {
+      for (const id of missing) {
+        const val = resp.icons[id];
+        if (typeof val === "string" && val.startsWith("data:image/")) {
+          extensionIconByIdCache.set(id, val);
+        }
+      }
+    }
+  } catch {
+    // Host offline or unavailable; fall back cleanly below
+  }
+}
+
+async function resolveExtensionIconDataUrl(iconUrl) {
+  // Never call fetch() on chrome:// URLs — Chromium logs a permanent console
+  // error in chrome://extensions even when caught. Local extension icons are
+  // resolved safely via the Native Messaging host instead.
+  if (!iconUrl || !/^https?:\/\//i.test(iconUrl)) return "";
+  if (extensionIconDataCache.has(iconUrl)) {
+    return extensionIconDataCache.get(iconUrl);
+  }
+  if (typeof fetch !== "function" || typeof btoa !== "function") {
+    return "";
+  }
+  try {
+    const response = await fetch(iconUrl);
+    if (!response || !response.ok) {
+      extensionIconDataCache.set(iconUrl, "");
+      return "";
+    }
+    const contentType =
+      (response.headers && typeof response.headers.get === "function"
+        ? response.headers.get("content-type")
+        : "") || "image/png";
+    const mime = contentType.split(";")[0].trim() || "image/png";
+    if (!mime.startsWith("image/")) {
+      extensionIconDataCache.set(iconUrl, "");
+      return "";
+    }
+    const buffer = await response.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    if (!bytes.length) {
+      extensionIconDataCache.set(iconUrl, "");
+      return "";
+    }
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    const dataUrl = `data:${mime};base64,${btoa(binary)}`;
+    extensionIconDataCache.set(iconUrl, dataUrl);
+    return dataUrl;
+  } catch {
+    extensionIconDataCache.set(iconUrl, "");
+    return "";
+  }
+}
+
 async function getInstalledExtensions() {
   if (!chrome.management || typeof chrome.management.getAll !== "function") return [];
   try {
     const all = await chrome.management.getAll();
     const selfId = chrome.runtime && chrome.runtime.id;
-    return all
+    const filtered = all
       .filter((ext) => ext.type === "extension" && ext.id !== selfId)
-      .map((ext) => ({
-        id: ext.id,
-        name: ext.name || ext.id,
-        version: ext.version || "",
-        enabled: Boolean(ext.enabled),
-        optionsUrl: ext.optionsUrl || "",
-        description: ext.description || "",
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+
+    await resolveExtensionIconsFromHost(filtered.map((ext) => ext.id));
+
+    return Promise.all(
+      filtered.map(async (ext) => {
+        const iconUrl = pickExtensionIconUrl(ext.icons);
+        const iconDataUrl =
+          extensionIconByIdCache.get(ext.id) || (await resolveExtensionIconDataUrl(iconUrl));
+        return {
+          id: ext.id,
+          name: ext.name || ext.id,
+          version: ext.version || "",
+          enabled: Boolean(ext.enabled),
+          optionsUrl: ext.optionsUrl || "",
+          description: ext.description || "",
+          iconUrl,
+          iconDataUrl,
+        };
+      })
+    );
   } catch {
     return [];
   }
@@ -2759,22 +2922,38 @@ async function getPaletteData() {
     });
   }
 
-  const openTabs = tabs.map((tab) => {
-    const group = tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE
-      ? groupMap.get(tab.groupId)
-      : null;
-    return {
-      id: tab.id,
-      windowId: tab.windowId,
-      windowLabel: multiWindow ? windowLabelMap.get(tab.windowId) || "" : "",
-      title: tab.title || tab.url || "Untitled Tab",
-      url: tab.url || "",
-      active: Boolean(tab.active && activeTab && tab.id === activeTab.id),
-      pinned: Boolean(tab.pinned),
-      muted: Boolean(tab.mutedInfo && tab.mutedInfo.muted),
-      groupTitle: group ? (group.title || "Group") : "",
-    };
-  });
+  const openTabs = tabs
+    .map((tab, originalIndex) => {
+      const group = tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE
+        ? groupMap.get(tab.groupId)
+        : null;
+      const lastAccessed = Number(tab.lastAccessed || tabLastAccessedMap.get(tab.id) || 0);
+      return {
+        id: tab.id,
+        windowId: tab.windowId,
+        windowLabel: multiWindow ? windowLabelMap.get(tab.windowId) || "" : "",
+        title: tab.title || tab.url || "Untitled Tab",
+        url: tab.url || "",
+        favIconUrl: tab.favIconUrl || "",
+        active: Boolean(tab.active && activeTab && tab.id === activeTab.id),
+        pinned: Boolean(tab.pinned),
+        muted: Boolean(tab.mutedInfo && tab.mutedInfo.muted),
+        audible: Boolean(tab.audible),
+        lastAccessed,
+        groupTitle: group ? (group.title || "Group") : "",
+        groupId: group ? group.id : -1,
+        groupColor: group ? (group.color || "grey") : "",
+        groupCollapsed: group ? Boolean(group.collapsed) : false,
+        _originalIndex: originalIndex,
+      };
+    })
+    .sort((a, b) => {
+      if (a.lastAccessed !== b.lastAccessed) {
+        return b.lastAccessed - a.lastAccessed;
+      }
+      return a._originalIndex - b._originalIndex;
+    })
+    .map(({ _originalIndex, ...rest }) => rest);
 
   const bookmarks = [];
   flattenBookmarks(bookmarkTree, bookmarks, 400);
@@ -2788,9 +2967,12 @@ async function getPaletteData() {
       lastVisitTime: item.lastVisitTime || 0,
     }));
 
-  const snapshotSummaries = snapshots.slice(0, 10).map((s) => ({
+  const snapshotSummaries = snapshots.slice(0, MAX_AUTO_SNAPSHOTS).map((s) => ({
     id: s.id,
     createdAt: s.createdAt,
+    windowId: s.windowId !== undefined ? s.windowId : null,
+    windowLabel: s.windowLabel || "",
+    windowTitle: s.windowTitle || "",
     windowCount: s.windowCount || (Array.isArray(s.windows) ? s.windows.length : 1),
     tabCount: s.tabCount || 0,
     pinnedCount: s.pinnedCount || 0,
@@ -2899,6 +3081,9 @@ async function executeAction(actionId, options = {}) {
 
     case "stash-active-group":
       return stashActiveGroup();
+
+    case "stash-stale-tabs":
+      return stashStaleTabs(options.maxIdleMs);
 
     case "stash-export-markdown":
       return exportReadingStashMarkdown();
@@ -3242,10 +3427,19 @@ if (chrome.alarms && chrome.alarms.onAlarm) {
   });
 }
 
+if (chrome.tabs && chrome.tabs.onCreated) {
+  chrome.tabs.onCreated.addListener((tab) => {
+    if (tab && tab.id !== undefined && tab.openerTabId !== undefined) {
+      openerChildTabIds.add(tab.id);
+    }
+  });
+}
+
 if (chrome.tabs && chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
     removeTabFromMru(tabId, removeInfo ? removeInfo.windowId : undefined);
     detachedTabIds.delete(tabId);
+    openerChildTabIds.delete(tabId);
     dissolvingTabIds.delete(tabId);
     tabLastAccessedMap.delete(tabId);
     if (removeInfo && !removeInfo.isWindowClosing && removeInfo.windowId !== undefined) {
@@ -3326,6 +3520,16 @@ chrome.commands.onCommand.addListener((command) => {
   }
 });
 
+let cachedPaletteCss = null;
+
+async function getPaletteCss() {
+  if (cachedPaletteCss !== null) return cachedPaletteCss;
+  const cssUrl = chrome.runtime.getURL("palette.css");
+  const response = await fetch(cssUrl);
+  cachedPaletteCss = await response.text();
+  return cachedPaletteCss;
+}
+
 connectNativeHost();
 setupPeriodicAlarms();
 
@@ -3338,6 +3542,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         case "OMARCHROME_GET_PALETTE_DATA": {
           const data = await getPaletteData();
           sendResponse({ ok: true, data });
+          break;
+        }
+
+        case "OMARCHROME_GET_PALETTE_CSS": {
+          const css = await getPaletteCss();
+          sendResponse({ ok: true, css });
           break;
         }
 

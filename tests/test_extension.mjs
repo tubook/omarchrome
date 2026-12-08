@@ -60,6 +60,8 @@ test("Manifest V3: deterministic key derives expected Extension ID and includes 
   assert.ok(manifest.permissions.includes("nativeMessaging"));
   assert.ok(manifest.permissions.includes("sessions"));
   assert.ok(manifest.permissions.includes("storage"));
+  assert.ok(manifest.permissions.includes("favicon"));
+  assert.ok(manifest.web_accessible_resources[0].resources.includes("_favicon/*"));
   assert.ok(fs.existsSync(PALETTE_HTML_PATH));
   assert.ok(fs.existsSync(PALETTE_PAGE_JS_PATH));
 
@@ -125,6 +127,8 @@ function createBackgroundHarness(initialState = {}) {
   let messageListener = null;
   let tabActivatedListener = null;
   let tabRemovedListener = null;
+  let tabCreatedListener = null;
+  let tabUpdatedListener = null;
   let windowRemovedListener = null;
   let nativeMessageListener = null;
   let nativeDisconnectListener = null;
@@ -274,6 +278,16 @@ function createBackgroundHarness(initialState = {}) {
           tabRemovedListener = fn;
         },
       },
+      onCreated: {
+        addListener(fn) {
+          tabCreatedListener = fn;
+        },
+      },
+      onUpdated: {
+        addListener(fn) {
+          tabUpdatedListener = fn;
+        },
+      },
     },
     sessions: {
       async restore() {
@@ -386,6 +400,15 @@ function createBackgroundHarness(initialState = {}) {
           },
           postMessage(msg) {
             state.calls.nativePosts.push(msg);
+            if (msg && msg.type === "get-extension-icons" && nativeMessageListener) {
+              Promise.resolve().then(() => {
+                nativeMessageListener({
+                  id: msg.id,
+                  ok: true,
+                  icons: initialState.hostExtensionIcons || {},
+                });
+              });
+            }
             if (msg && msg.type === "get-theme" && nativeMessageListener) {
               Promise.resolve().then(() => {
                 nativeMessageListener({ id: msg.id, ok: true, theme: initialState.mockTheme || null });
@@ -449,6 +472,9 @@ function createBackgroundHarness(initialState = {}) {
       return scheduledTimers.length;
     },
     clearTimeout() {},
+    btoa,
+    Uint8Array,
+    fetch: initialState.fetch || undefined,
   };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(BG_PATH, "utf8"), sandbox, { filename: "background.js" });
@@ -478,6 +504,24 @@ function createBackgroundHarness(initialState = {}) {
     tabRemovedListener(tabId, { windowId, isWindowClosing: false });
   }
 
+  function fireTabCreated(tab) {
+    if (tabCreatedListener) tabCreatedListener(tab);
+  }
+
+  function fireTabUpdated(tabId, changeInfo, tab) {
+    if (tabUpdatedListener) tabUpdatedListener(tabId, changeInfo, tab);
+  }
+
+  async function flushTimers() {
+    while (scheduledTimers.length) {
+      const next = scheduledTimers.shift();
+      if (next && typeof next.fn === "function") {
+        await next.fn();
+      }
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+
   function fireNativeDisconnect() {
     chrome.runtime.lastError = { message: "Specified native messaging host not found." };
     nativeDisconnectListener();
@@ -499,6 +543,9 @@ function createBackgroundHarness(initialState = {}) {
     fireNativeMessage,
     fireTabActivated,
     fireTabRemoved,
+    fireTabCreated,
+    fireTabUpdated,
+    flushTimers,
     fireNativeDisconnect,
     sendMessage,
   };
@@ -876,6 +923,9 @@ function createContentHarness(options = {}) {
     createElement(tag) {
       return new MockElement(tag);
     },
+    createElementNS(_ns, tag) {
+      return new MockElement(tag);
+    },
     createDocumentFragment() {
       return new MockElement("#FRAGMENT");
     },
@@ -1046,8 +1096,8 @@ test("Content: Shadow DOM palette mount, fuzzy search, keyboard navigation, and 
   assert.equal(backdrop.hidden, false);
   assert.ok(sr.children.some((c) => c.tagName === "STYLE" && c.textContent.includes(".oc-backdrop")));
 
-  // History entry duplicating open tab URL should be deduplicated
-  const getRowTitle = (row) => row.children[0].children[0].children[0].textContent;
+  // History entry duplicating open tab URL should be deduplicated in default All view
+  const getRowTitle = (row) => row.querySelectorAll(".oc-item-title")[0]?.textContent || "";
   const renderedTitles = list.children.map(getRowTitle);
   assert.equal(renderedTitles.filter((t) => t === "GitHub - Omarchrome").length, 1);
   assert.ok(Number(count.textContent) > 20);
@@ -1326,7 +1376,7 @@ test("Content: new built-in actions in palette and OMARCHROME_RUN_PAGE_ACTION ha
   input.value = "reopen closed";
   input.dispatch("input");
   assert.ok(list.children.length >= 1);
-  assert.match(list.children[0].children[0].children[0].children[0].textContent, /Reopen Closed Tab/);
+  assert.match(list.children[0].querySelectorAll(".oc-item-title")[0]?.textContent || "", /Reopen Closed Tab/);
 
   // Invoke url-copy-clean directly via OMARCHROME_RUN_PAGE_ACTION
   const pageRes = await h.sendRuntimeMessage({
@@ -1417,17 +1467,17 @@ test("Content: Layout tab direction actions appear in palette search", async () 
   input.value = "layout vertical";
   input.dispatch("input");
   assert.ok(list.children.length >= 1);
-  assert.match(list.children[0].children[0].children[0].children[0].textContent, /Layout: Vertical Tabs/);
+  assert.match(list.children[0].querySelectorAll(".oc-item-title")[0]?.textContent || "", /Layout: Vertical Tabs/);
 
   input.value = "layout horizontal";
   input.dispatch("input");
   assert.ok(list.children.length >= 1);
-  assert.match(list.children[0].children[0].children[0].children[0].textContent, /Layout: Horizontal Tabs/);
+  assert.match(list.children[0].querySelectorAll(".oc-item-title")[0]?.textContent || "", /Layout: Horizontal Tabs/);
 
   input.value = "layout auto";
   input.dispatch("input");
   assert.ok(list.children.length >= 1);
-  assert.match(list.children[0].children[0].children[0].children[0].textContent, /Layout: Tab Direction Auto/);
+  assert.match(list.children[0].querySelectorAll(".oc-item-title")[0]?.textContent || "", /Layout: Tab Direction Auto/);
 });
 
 test("Background: tab-move-prev/next respects pinned zone boundary", async () => {
@@ -1574,7 +1624,7 @@ test("Content: pop-or-pip returns ok:false when no video exists and new actions 
     input.value = query;
     input.dispatch("input");
     assert.ok(list.children.length >= 1, `Expected palette match for "${query}"`);
-    assert.match(list.children[0].children[0].children[0].children[0].textContent, expected);
+    assert.match(list.children[0].querySelectorAll(".oc-item-title")[0]?.textContent || "", expected);
   }
 });
 
@@ -2168,4 +2218,424 @@ test("Background: v4 safe collapse focuses ungrouped/pinned tab (or new tab) ins
   assert.equal(res.ok, true);
   assert.equal(h2.state.calls.tabsCreate.length, 1, "Should create neutral new tab when all tabs are grouped");
   assert.equal(h2.state.groups.find((g) => g.id === 101).collapsed, true);
+});
+
+test("Palette: URL rows render MV3 _favicon icons and non-URL rows render semantic SVG icons", async () => {
+  const bg = createBackgroundHarness({
+    tabs: [
+      {
+        id: 10,
+        windowId: 1,
+        index: 0,
+        active: true,
+        title: "GitHub",
+        url: "https://github.com/omarchrome",
+        favIconUrl: "https://github.githubassets.com/favicons/favicon.svg",
+        groupId: -1,
+        pinned: false,
+        mutedInfo: { muted: false },
+      },
+      {
+        id: 11,
+        windowId: 1,
+        index: 1,
+        active: false,
+        title: "Extensions",
+        url: "chrome://extensions",
+        favIconUrl: "",
+        groupId: -1,
+        pinned: false,
+        mutedInfo: { muted: false },
+      },
+    ],
+  });
+
+  const palData = await bg.sendMessage({ type: "OMARCHROME_GET_PALETTE_DATA" });
+  assert.equal(palData.ok, true);
+  assert.equal(
+    palData.data.tabs.find((t) => t.id === 10).favIconUrl,
+    "https://github.githubassets.com/favicons/favicon.svg"
+  );
+  assert.equal(palData.data.tabs.find((t) => t.id === 11).favIconUrl, "");
+
+  const h = createContentHarness({
+    paletteData: {
+      activeTabId: 10,
+      tabs: palData.data.tabs,
+      sessions: [{ id: "s1", name: "Work Session", tabs: [{ title: "Docs", url: "https://docs.example.com" }] }],
+      stash: [{ id: "st1", title: "Saved Article", url: "https://blog.example.com/post" }],
+      snapshots: [{ id: "sn1", createdAt: Date.now(), windowCount: 1, tabCount: 3 }],
+      extensions: [{ id: "e1", name: "Test Ext", enabled: true }],
+      extensionProfiles: [{ id: "ep1", name: "Focus Profile", enabledIds: ["e1"] }],
+      bookmarks: [{ id: "b1", title: "Arch Linux", url: "https://archlinux.org" }],
+      history: [{ id: "h1", title: "MDN Docs", url: "https://developer.mozilla.org", lastVisitTime: 100 }],
+    },
+  });
+
+  await h.togglePalette();
+  const { input, list } = h.getPaletteEls();
+
+  // 1. HTTPS tab -> <img class="oc-item-favicon"> pointing to MV3 _favicon endpoint
+  const githubRow = list.children[0];
+  const githubIconWrap = githubRow.querySelectorAll(".oc-item-icon")[0];
+  assert.ok(githubIconWrap, "HTTPS tab row should render .oc-item-icon");
+  const githubImg = githubIconWrap.querySelectorAll(".oc-item-favicon")[0];
+  assert.ok(githubImg, "HTTPS tab row should render .oc-item-favicon image");
+  const parsedUrl = new URL(githubImg.src);
+  assert.equal(parsedUrl.protocol, "chrome-extension:");
+  assert.equal(parsedUrl.host, "test-id");
+  assert.equal(parsedUrl.pathname, "/_favicon/");
+  assert.equal(parsedUrl.searchParams.get("pageUrl"), "https://github.com/omarchrome");
+  assert.equal(parsedUrl.searchParams.get("size"), "32");
+
+  // Triggering error on the image falls back cleanly to semantic globe SVG icon
+  githubImg.dispatch("error");
+  assert.equal(githubIconWrap.querySelectorAll(".oc-item-favicon").length, 0);
+  const fallbackSvg = githubIconWrap.querySelectorAll("svg")[0];
+  assert.ok(fallbackSvg);
+  assert.equal(fallbackSvg.getAttribute("data-icon"), "globe");
+
+  // 2. chrome:// tab -> renders fallback globe SVG directly without <img>
+  const extRow = list.children[1];
+  const extIconWrap = extRow.querySelectorAll(".oc-item-icon")[0];
+  assert.ok(extIconWrap, "chrome:// tab row should render .oc-item-icon");
+  assert.equal(extIconWrap.querySelectorAll(".oc-item-favicon").length, 0);
+  assert.equal(extIconWrap.querySelectorAll("svg")[0]?.getAttribute("data-icon"), "globe");
+
+  // 3. Stash, Bookmark, History rows use real _favicon <img>
+  for (const [query, expectedUrl] of [
+    ["Saved Article", "https://blog.example.com/post"],
+    ["Arch Linux", "https://archlinux.org"],
+    ["MDN Docs", "https://developer.mozilla.org"],
+  ]) {
+    input.value = query;
+    input.dispatch("input");
+    const img = list.children[0]?.querySelectorAll(".oc-item-favicon")[0];
+    assert.ok(img, `Expected _favicon <img> for ${query}`);
+    assert.equal(new URL(img.src).searchParams.get("pageUrl"), expectedUrl);
+  }
+
+  // 4. Actions and non-URL entities render exact semantic SVG icons
+  for (const [query, expectedIcon] of [
+    ["Tab: Toggle Mute", "mute"],
+    ["Tab: Toggle Pin", "pin"],
+    ["Media: Toggle Video Picture-in-Picture", "pip"],
+    ["Shortcuts Cheatsheet", "keyboard"],
+    ["Layout: Vertical Tabs", "layout-vertical"],
+    ["Work Session", "layers"],
+    ["Test Ext", "puzzle"],
+    ["Focus Profile", "sliders"],
+  ]) {
+    input.value = query;
+    input.dispatch("input");
+    const svg = list.children[0]?.querySelectorAll("svg")[0];
+    assert.ok(svg, `Expected semantic SVG icon for ${query}`);
+    assert.equal(svg.getAttribute("data-icon"), expectedIcon, `Semantic icon mismatch for ${query}`);
+  }
+});
+
+test("Palette: ArrowLeft and ArrowRight switch category tabs when input is empty or with Alt", async () => {
+  const h = createContentHarness({
+    paletteData: {
+      activeTabId: 1,
+      tabs: [
+        { id: 1, windowId: 1, title: "GitHub", url: "https://github.com", active: true, pinned: false, muted: false, groupTitle: "" },
+        { id: 2, windowId: 1, title: "Hyprland Wiki", url: "https://wiki.hyprland.org", active: false, pinned: false, muted: false, groupTitle: "" },
+      ],
+      extensions: [{ id: "e1", name: "uBlock", enabled: true }],
+      bookmarks: [],
+      history: [],
+    },
+  });
+  await h.togglePalette();
+  const { input, list } = h.getPaletteEls();
+  const badges = () => list.children.map((r) => r.querySelectorAll(".oc-badge")[0]?.textContent);
+  const sendKey = (key, extra = {}) => {
+    let prevented = false;
+    input.dispatch("keydown", {
+      key,
+      preventDefault() { prevented = true; },
+      stopPropagation() {},
+      ...extra,
+    });
+    return prevented;
+  };
+
+  // Initially on "all": includes both Tab and Action items
+  assert.ok(badges().includes("Tab") && badges().includes("Action"));
+
+  // Empty input: ArrowRight moves all -> tabs -> actions; ArrowLeft moves actions -> tabs -> all -> extensions (wrap)
+  assert.equal(sendKey("ArrowRight"), true);
+  assert.deepEqual(badges(), ["Tab", "Tab"]);
+
+  assert.equal(sendKey("ArrowRight"), true);
+  assert.ok(badges().length > 0 && badges().every((b) => b === "Action"));
+
+  assert.equal(sendKey("ArrowLeft"), true);
+  assert.deepEqual(badges(), ["Tab", "Tab"]);
+  assert.equal(sendKey("ArrowLeft"), true);
+  assert.ok(badges().includes("Tab") && badges().includes("Action"));
+  assert.equal(sendKey("ArrowLeft"), true);
+  assert.deepEqual(badges(), ["Extension"]);
+
+  // Non-empty input: plain ArrowRight preserves text caret editing (does not switch category)
+  input.value = "ublock";
+  input.dispatch("input");
+  assert.equal(sendKey("ArrowRight"), false);
+  assert.deepEqual(badges(), ["Extension"]);
+
+  // Non-empty input + Alt+ArrowRight switches category (extensions -> all)
+  input.value = "hyprland wiki";
+  input.dispatch("input");
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].className, "oc-empty");
+  assert.equal(sendKey("ArrowRight", { altKey: true }), true);
+  assert.deepEqual(badges(), ["Tab"]);
+});
+
+test("Palette: installed extensions resolve icons via native host without calling fetch on chrome:// URLs", async () => {
+  let fetchCalls = 0;
+  const hostDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+  const mockExtensions = [
+    {
+      id: "ext-ok",
+      type: "extension",
+      name: "uBlock Origin",
+      version: "1.60.0",
+      enabled: true,
+      icons: [
+        { size: 16, url: "chrome://extension-icon/ext-ok/16/0" },
+        { size: 32, url: "chrome://extension-icon/ext-ok/32/0" },
+        { size: 128, url: "chrome://extension-icon/ext-ok/128/0" },
+      ],
+    },
+    {
+      id: "ext-blocked",
+      type: "extension",
+      name: "Private Helper",
+      version: "0.1.0",
+      enabled: false,
+      icons: [{ size: 48, url: "chrome://extension-icon/ext-blocked/48/0" }],
+    },
+  ];
+  const bg = createBackgroundHarness({
+    hostExtensionIcons: {
+      "ext-ok": hostDataUrl,
+    },
+    async fetch() {
+      fetchCalls += 1;
+      throw new Error("Should never fetch chrome:// URLs");
+    },
+  });
+  bg.chrome.management = {
+    async getAll() {
+      return mockExtensions.map((e) => ({ ...e }));
+    },
+  };
+
+  const pal1 = await bg.sendMessage({ type: "OMARCHROME_GET_PALETTE_DATA" });
+  assert.equal(pal1.ok, true);
+  const extOk = pal1.data.extensions.find((e) => e.id === "ext-ok");
+  const extBlocked = pal1.data.extensions.find((e) => e.id === "ext-blocked");
+  assert.equal(extOk.iconUrl, "chrome://extension-icon/ext-ok/32/0");
+  assert.equal(extOk.iconDataUrl, hostDataUrl);
+  assert.equal(extBlocked.iconUrl, "chrome://extension-icon/ext-blocked/48/0");
+  assert.equal(extBlocked.iconDataUrl, "");
+  assert.equal(fetchCalls, 0, "Must never call fetch() on chrome://extension-icon/ URLs");
+
+  // Content script renders data:image/png for ext-ok and puzzle SVG for ext-blocked (never chrome://)
+  const h = createContentHarness({
+    paletteData: {
+      activeTabId: 1,
+      tabs: [],
+      extensions: pal1.data.extensions,
+      bookmarks: [],
+      history: [],
+    },
+  });
+  await h.togglePalette();
+  const { input, list } = h.getPaletteEls();
+
+  input.value = "uBlock Origin";
+  input.dispatch("input");
+  const okImg = list.children[0]?.querySelectorAll(".oc-item-favicon")[0];
+  assert.ok(okImg, "Extension with iconDataUrl should render <img>");
+  assert.equal(okImg.src, extOk.iconDataUrl);
+
+  input.value = "Private Helper";
+  input.dispatch("input");
+  assert.equal(list.children[0]?.querySelectorAll(".oc-item-favicon").length, 0);
+  assert.equal(list.children[0]?.querySelectorAll("svg")[0]?.getAttribute("data-icon"), "puzzle");
+});
+
+test("Palette: preserves natural tab order with colored group tags and Focus Mode collapses groups even on ungrouped tabs", async () => {
+  const bg = createBackgroundHarness({
+    tabs: [
+      { id: 1, windowId: 1, index: 0, active: true, pinned: false, title: "Free Page", url: "https://free.example", groupId: -1 },
+      { id: 2, windowId: 1, index: 1, active: false, pinned: false, title: "GitHub PR", url: "https://github.com/org/repo", groupId: 10 },
+      { id: 3, windowId: 1, index: 2, active: false, pinned: false, title: "Claude Chat", url: "https://claude.ai", groupId: 20 },
+      { id: 4, windowId: 1, index: 3, active: false, pinned: false, title: "MDN Docs", url: "https://developer.mozilla.org", groupId: 10 },
+    ],
+    groups: [
+      { id: 10, windowId: 1, title: "Dev", color: "blue", collapsed: false },
+      { id: 20, windowId: 1, title: "AI", color: "purple", collapsed: false },
+    ],
+  });
+
+  // 1. Toggle Focus Mode while active tab (1) is ungrouped -> must collapse ALL inactive groups
+  const focusRes = await bg.sendMessage({ type: "OMARCHROME_EXECUTE_ACTION", actionId: "group-toggle-focus" });
+  assert.equal(focusRes.ok, true);
+  assert.equal(focusRes.enabled, true);
+  assert.equal(bg.state.groups.find((g) => g.id === 10).collapsed, true);
+  assert.equal(bg.state.groups.find((g) => g.id === 20).collapsed, true);
+
+  // 2. Activating tab 2 in Dev group expands Dev and keeps AI collapsed
+  bg.fireTabActivated(1, 2);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(bg.state.groups.find((g) => g.id === 10).collapsed, false);
+  assert.equal(bg.state.groups.find((g) => g.id === 20).collapsed, true);
+
+  // 3. Activating ungrouped tab 1 again auto-collapses Dev as well
+  bg.fireTabActivated(1, 1);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(bg.state.groups.find((g) => g.id === 10).collapsed, true);
+  assert.equal(bg.state.groups.find((g) => g.id === 20).collapsed, true);
+
+  // 4. Palette defaults to All; ArrowRight switches to Tabs in natural order with colored group tags
+  const pal = await bg.sendMessage({ type: "OMARCHROME_GET_PALETTE_DATA" });
+  const h = createContentHarness({ paletteData: pal.data });
+  await h.togglePalette();
+  const { input, list } = h.getPaletteEls();
+
+  input.dispatch("keydown", { key: "ArrowRight", preventDefault() {}, stopPropagation() {} });
+  assert.equal(list.querySelectorAll(".oc-group-header").length, 0);
+  const items = list.querySelectorAll(".oc-item");
+  assert.deepEqual(
+    items.map((r) => r.querySelectorAll(".oc-item-title")[0]?.textContent),
+    ["Free Page", "GitHub PR", "Claude Chat", "MDN Docs"]
+  );
+  const devTag = items[1].querySelectorAll(".oc-tag-group")[0];
+  assert.ok(devTag);
+  assert.equal(devTag.getAttribute("data-group-color"), "blue");
+});
+
+test("Background: tabs opened via link from another page (openerTabId) are not hijacked into another group by auto-grouping", async () => {
+  const h = createBackgroundHarness({
+    tabs: [
+      { id: 1, windowId: 1, index: 0, active: false, pinned: false, title: "Repo", url: "https://github.com/org/repo", groupId: 10 },
+      { id: 2, windowId: 1, index: 1, active: false, pinned: false, title: "Docs", url: "https://developer.mozilla.org", groupId: 10 },
+      { id: 3, windowId: 1, index: 2, active: true, pinned: false, title: "Article", url: "https://news.example.com/post", groupId: -1 },
+      { id: 4, windowId: 1, index: 3, active: false, pinned: false, title: "Linked GitHub Issue", url: "https://github.com/org/repo/issues/1", groupId: -1, openerTabId: 3 },
+    ],
+    groups: [
+      { id: 10, windowId: 1, title: "Dev", color: "blue", collapsed: true },
+    ],
+  });
+
+  // Trigger background auto-grouping (non-forced) as happens on tabs.onUpdated
+  h.fireTabUpdated(4, { status: "complete" }, h.state.tabs.find((t) => t.id === 4));
+  await h.flushTimers();
+
+  // Child tab 4 opened from tab 3 must stay ungrouped (not teleported into collapsed Dev group 10)
+  assert.equal(h.state.tabs.find((t) => t.id === 4).groupId, -1);
+
+  // Explicit manual "Group: Auto-Group Tabs by Type" still organizes it on demand
+  const manualRes = await h.sendMessage({ type: "OMARCHROME_EXECUTE_ACTION", actionId: "group-auto-organize" });
+  assert.equal(manualRes.ok, true);
+  assert.equal(h.state.tabs.find((t) => t.id === 4).groupId, 10);
+});
+
+test("Palette & Stash: MRU tab ordering by lastAccessed, AUDIO badge, port-preserving URL, and stash-stale-tabs", async () => {
+  const now = Date.now();
+  const h = createBackgroundHarness({
+    tabs: [
+      { id: 1, windowId: 1, index: 0, active: false, pinned: false, audible: false, title: "Old Article", url: "https://blog.example.com/old", lastAccessed: now - 6 * 3600 * 1000, groupId: -1 },
+      { id: 2, windowId: 1, index: 1, active: false, pinned: true, audible: false, title: "Pinned Old", url: "https://mail.example.com", lastAccessed: now - 8 * 3600 * 1000, groupId: -1 },
+      { id: 3, windowId: 1, index: 2, active: false, pinned: false, audible: true, title: "Music Stream", url: "https://music.example.com", lastAccessed: now - 5 * 3600 * 1000, groupId: -1 },
+      { id: 4, windowId: 1, index: 3, active: false, pinned: false, audible: false, title: "Local App", url: "http://localhost:3000/dashboard", lastAccessed: now - 2 * 60 * 1000, groupId: -1 },
+      { id: 5, windowId: 1, index: 4, active: true, pinned: false, audible: false, title: "Current Work", url: "https://github.com/org/repo", lastAccessed: now, groupId: -1 },
+    ],
+  });
+
+  // 1. getPaletteData returns tabs sorted by MRU (most recently accessed first)
+  const pal = await h.sendMessage({ type: "OMARCHROME_GET_PALETTE_DATA" });
+  assert.equal(pal.ok, true);
+  assert.deepEqual(
+    pal.data.tabs.map((t) => t.id),
+    [5, 4, 3, 1, 2]
+  );
+
+  // 2. Content palette renders AUDIO tag, port in localhost subtitle, and relative age
+  const ch = createContentHarness({ paletteData: pal.data });
+  await ch.togglePalette();
+  const { list } = ch.getPaletteEls();
+  const tabRows = list.querySelectorAll(".oc-item").slice(0, 5);
+  assert.equal(tabRows[0].querySelectorAll(".oc-item-title")[0]?.textContent, "Current Work");
+  assert.equal(tabRows[1].querySelectorAll(".oc-item-title")[0]?.textContent, "Local App");
+  assert.match(tabRows[1].querySelectorAll(".oc-item-subtitle")[0]?.textContent || "", /2m · localhost:3000\/dashboard/);
+  assert.ok(tabRows[2].querySelectorAll(".oc-tag-audio").length === 1, "Audible tab should render .oc-tag-audio");
+
+  // 3. stash-stale-tabs stashes ONLY tab 1 (unpinned, inactive, non-audible, idle 4h+)
+  const stashRes = await h.sendMessage({ type: "OMARCHROME_EXECUTE_ACTION", actionId: "stash-stale-tabs" });
+  assert.equal(stashRes.ok, true);
+  assert.equal(stashRes.stashed, 1);
+  assert.deepEqual(
+    h.state.tabs.map((t) => t.id),
+    [2, 3, 4, 5]
+  );
+  assert.equal(h.state.storage.omarchrome_reading_stash.length, 1);
+  assert.equal(h.state.storage.omarchrome_reading_stash[0].url, "https://blog.example.com/old");
+});
+
+test("Background: snapshots are recorded independently per browser window with per-window restore", async () => {
+  const h = createBackgroundHarness({
+    windows: [
+      { id: 1, type: "normal", focused: true },
+      { id: 2, type: "normal", focused: false },
+    ],
+    tabs: [
+      { id: 10, windowId: 1, index: 0, active: true, pinned: true, title: "W1 Main", url: "https://w1.example.com/a", groupId: -1 },
+      { id: 11, windowId: 1, index: 1, active: false, pinned: false, title: "W1 Docs", url: "https://w1.example.com/b", groupId: -1 },
+      { id: 20, windowId: 2, index: 0, active: true, pinned: false, title: "W2 Dashboard", url: "https://w2.example.com/c", groupId: -1 },
+    ],
+  });
+
+  const capRes = await h.sendMessage({ type: "OMARCHROME_EXECUTE_ACTION", actionId: "snapshot-capture-now" });
+  assert.equal(capRes.ok, true);
+  assert.equal(capRes.snapshots.length, 2, "Expected one snapshot per browser window");
+
+  const snapW1 = capRes.snapshots.find((s) => s.windowId === 1);
+  const snapW2 = capRes.snapshots.find((s) => s.windowId === 2);
+  assert.ok(snapW1 && snapW2);
+  assert.equal(snapW1.windowLabel, "W1");
+  assert.equal(snapW1.windowTitle, "W1 Main");
+  assert.equal(snapW1.windowCount, 1);
+  assert.equal(snapW1.tabCount, 2);
+  assert.equal(snapW2.windowLabel, "W2");
+  assert.equal(snapW2.windowTitle, "W2 Dashboard");
+  assert.equal(snapW2.tabCount, 1);
+
+  // Restoring snapW2 restores ONLY Window 2 (1 window with W2's URL)
+  const restoreRes = await h.sendMessage({ type: "OMARCHROME_RESTORE_SNAPSHOT", snapshotId: snapW2.id });
+  assert.equal(restoreRes.ok, true);
+  assert.equal(restoreRes.restoredWindows, 1);
+  assert.equal(h.state.calls.windowsCreate.length, 1);
+  assert.equal(h.state.calls.windowsCreate[0].url, "https://w2.example.com/c");
+
+  // Snapshots older than 7 days are pruned and total stored snapshots are capped at 10
+  const now = Date.now();
+  const seeded = [
+    { id: "expired-old", createdAt: now - 8 * 24 * 3600 * 1000, windowCount: 1, tabCount: 2, windows: [] },
+    ...Array.from({ length: 12 }, (_, idx) => ({
+      id: `fresh-${idx}`,
+      createdAt: now - (idx + 1) * 3600 * 1000,
+      windowCount: 1,
+      tabCount: 2,
+      windows: [],
+    })),
+  ];
+  h.state.storage.omarchrome_auto_snapshots = seeded;
+  const pal = await h.sendMessage({ type: "OMARCHROME_GET_PALETTE_DATA" });
+  assert.equal(pal.data.snapshots.length, 10);
+  assert.ok(!pal.data.snapshots.some((s) => s.id === "expired-old"));
 });
